@@ -15,5 +15,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Pop-Location
 
-& "$repo\.venv\Scripts\python.exe" -m qa.runner --verbose
-exit $LASTEXITCODE
+# O QA ponta a ponta do assistente foi removido e será reescrito (QA v2).
+# Ver docs/superpowers/specs/2026-12-02-chat-chamados-qualidade-e-custo-design.md.
+# Quando a v2 existir, o passo de execução volta aqui.
+exit 0

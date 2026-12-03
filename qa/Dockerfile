@@ -9,4 +9,6 @@ RUN pip install --no-cache-dir -r /tmp/backend-requirements.txt
 
 COPY . /app
 
-CMD ["python", "-m", "qa.runner", "--verbose"]
+# QA v2 em construção: o runner antigo foi removido. O comando de execução
+# volta aqui quando a v2 existir (ver o spec de 2026-12-02 em docs/superpowers/specs/).
+CMD ["python", "-c", "print('QA v2 ainda nao implementado: ver docs/superpowers/specs/2026-12-02-chat-chamados-qualidade-e-custo-design.md')"]

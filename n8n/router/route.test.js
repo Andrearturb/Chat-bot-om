@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
-const { route, preservarEstado, normalizar, DOMINIOS_VALIDOS } = require('./route.js');
+const { route, preservarEstado, normalizar, perguntaNova, DOMINIOS_VALIDOS } = require('./route.js');
 
 const TODOS = ['chamados_corretiva', 'chamados_preventiva', 'ativos', 'custos'];
 
@@ -227,4 +227,72 @@ test('as 117 linhas sem domain são tratadas como troca de domínio', () => {
 
   assert.equal(mantido.praca, 'Natal');
   assert.equal(mantido.supplier, undefined);
+});
+
+
+// --- pergunta nova: descarta o estado anterior dos chamados corretivos ---
+
+test('pedido completo e independente é pergunta nova', () => {
+  for (const frase of [
+    'quero os chamados em aberto e em atendimento do fornecedor Jaefson',
+    'Liste os chamados da praça Natal',
+    'me mostre os chamados do analista André Brito',
+    'quantos chamados em aberto temos na praça Natal?',
+    'quais chamados estão abertos há mais de 30 dias?',
+    'Oi, quero todos os chamados em aberto e em atendimento com exceção dos de ar condicionado da praça do oeste do maranhão',
+  ]) {
+    assert.equal(perguntaNova(frase), true, frase);
+  }
+});
+
+test('acompanhamento, ajuste de apresentação ou referência ao resultado não é pergunta nova', () => {
+  for (const frase of [
+    'agora só os do fornecedor Jaefson',
+    'e na praça Natal?',
+    'quantos desses foram concluídos?',
+    'quero os chamados também da praça Trairi',
+    'quero uma tabela com esses chamados',
+    'quero os chamados da mesma praça',
+    'quero ver os mesmos chamados com a coluna loja',
+    'liste os chamados dessa praça',
+    'mostre os chamados novamente',
+    'quero os chamados de antes, os do resultado anterior',
+    'adicione a coluna fornecedor',
+    'tire os de ar condicionado',
+    'quero a coluna fornecedor',
+    'oi',
+    '',
+    null,
+  ]) {
+    assert.equal(perguntaNova(frase), false, String(frase));
+  }
+});
+
+test('só chamados corretivos com estado no mesmo domínio recomeçam', () => {
+  const frase = 'quero os chamados em aberto do fornecedor Jaefson';
+  assert.equal(rotear(frase, { lastDomain: 'chamados_corretiva' }).freshStart, true);
+  // Sem estado anterior não há o que descartar.
+  assert.equal(rotear(frase, { lastDomain: null }).freshStart, false);
+  // Outro domínio anterior: preservarEstado já descarta o específico.
+  assert.equal(rotear(frase, { lastDomain: 'ativos' }).freshStart, false);
+  // Os outros domínios têm interpretadores próprios e ficam de fora.
+  assert.equal(rotear('quanto custou a manutenção de ar condicionado?', { lastDomain: 'custos' }).freshStart, false);
+  assert.equal(
+    rotear('quero os chamados preventivos da praça Natal', { lastDomain: 'chamados_preventiva' }).freshStart,
+    false,
+  );
+});
+
+test('acompanhamento no mesmo domínio nunca recomeça', () => {
+  const r = rotear('agora só os do fornecedor Jaefson', { lastDomain: 'chamados_corretiva' });
+  assert.equal(r.domain, 'chamados_corretiva');
+  assert.equal(r.freshStart, false);
+});
+
+test('resultados sem domínio ou sem acesso não recomeçam', () => {
+  assert.equal(rotear('qual a capital da França?', { lastDomain: 'chamados_corretiva' }).freshStart, false);
+  assert.equal(
+    rotear('quero os chamados do fornecedor X', { lastDomain: 'chamados_corretiva', allowedDomains: [] }).freshStart,
+    false,
+  );
 });

@@ -41,6 +41,32 @@ const ACOMPANHAMENTO = [
   /\b(desses?|dessas?|dos ativos|das maquinas|mesma loja|nesse local|la)\b/,
 ];
 
+// Pergunta nova: o usuário recomeça o assunto com um pedido completo. O estado da
+// conversa é cumulativo, e o modelo deixava a praça da pergunta anterior ativa em
+// "quero os chamados em aberto do fornecedor X", devolvendo lista vazia. Pedir ao
+// modelo que decida isso não funcionou (ele respondia "continuação" mesmo com o
+// exemplo quase idêntico no prompt), então a decisão é determinística e
+// conservadora: só recomeça quando a mensagem ABRE como pedido, NOMEIA os chamados
+// e não traz nenhum marcador de continuidade. Na dúvida, continua como antes.
+const ABERTURA_PEDIDO = new RegExp(
+  '^(?:(?:oi|ola|bom dia|boa tarde|boa noite|por favor|pf)[,!. ]+)*' +
+  '(?:quero|queria|gostaria|preciso|liste|lista|listar|' +
+  'me (?:mostre|mostra|traga|traz|de|passe|envie|diga)|mostre|mostrar|traga|exiba|exibir|' +
+  'quais|quantos|quantas)\\b',
+);
+
+// Palavras que só fazem sentido em relação ao resultado que está na tela, ou que
+// pedem para mexer na apresentação em vez de fazer outra pergunta.
+const CONTINUIDADE = new RegExp(
+  '\\b(?:agora|tambem|alem disso|dentro d(?:isso|esses|essas)|' +
+  'nele?s|nela?s|dele?s|dela?s|' +
+  'd?ess[ae]s?|d?aquel[ae]s?|d?isso|nesse?s?|nessa?s?|' +
+  'mesm[oa]s?|novamente|de novo|anterior|acima|' +
+  'adicione|acrescente|inclua|tire|retire|remova|mantenha|troque|mude|' +
+  'colunas?|tabela|' +
+  '(?:so|apenas|somente) (?:os|as|de|do|da))\\b',
+);
+
 const DOMINIOS_VALIDOS = new Set([
   'chamados_corretiva', 'chamados_preventiva', 'ativos', 'custos',
 ]);
@@ -85,6 +111,14 @@ function pareceAcompanhamento(texto) {
   return ACOMPANHAMENTO.some((padrao) => padrao.test(v));
 }
 
+function perguntaNova(texto) {
+  const v = normalizar(texto).replace(/\s+/g, ' ').trim();
+  return ABERTURA_PEDIDO.test(v)
+    && ENTIDADES.chamado.test(v)
+    && !CONTINUIDADE.test(v)
+    && !pareceAcompanhamento(v);
+}
+
 function route({ chatInput, lastDomain, allowedDomains } = {}) {
   const { entidade, qualificador } = detectar(chatInput);
   const anterior = typeof lastDomain === 'string' && DOMINIOS_VALIDOS.has(lastDomain.trim())
@@ -106,17 +140,20 @@ function route({ chatInput, lastDomain, allowedDomains } = {}) {
   }
 
   if (!dominio) {
-    return { domain: 'desconhecido', contaRazao: null, deniedDomain: null, followUpHint: false };
+    return { domain: 'desconhecido', contaRazao: null, deniedDomain: null, followUpHint: false, freshStart: false };
   }
 
   const permitidos = Array.isArray(allowedDomains) ? allowedDomains : [];
   if (!permitidos.includes(dominio)) {
-    return { domain: 'sem_acesso', contaRazao: null, deniedDomain: dominio, followUpHint: false };
+    return { domain: 'sem_acesso', contaRazao: null, deniedDomain: dominio, followUpHint: false, freshStart: false };
   }
   // A dica só vale quando há estado anterior no MESMO domínio: herdar filtros de
   // outro assunto é o vazamento que preservarEstado existe para evitar.
   const followUpHint = anterior === dominio && pareceAcompanhamento(chatInput);
-  return { domain: dominio, contaRazao, deniedDomain: null, followUpHint };
+  // Só os chamados corretivos, e só quando há estado deles para descartar.
+  const freshStart = anterior === dominio && dominio === 'chamados_corretiva'
+    && perguntaNova(chatInput);
+  return { domain: dominio, contaRazao, deniedDomain: null, followUpHint, freshStart };
 }
 
 function preservarEstado(estadoAnterior, dominioNovo) {
@@ -134,6 +171,6 @@ function preservarEstado(estadoAnterior, dominioNovo) {
 
 // --- fim da lógica pura; nada abaixo desta linha é injetado no n8n ---
 module.exports = {
-  route, preservarEstado, detectar, normalizar, pareceAcompanhamento,
+  route, preservarEstado, detectar, normalizar, pareceAcompanhamento, perguntaNova,
   DOMINIOS_VALIDOS, CAMPOS_COMPARTILHADOS, CONTA_RAZAO,
 };

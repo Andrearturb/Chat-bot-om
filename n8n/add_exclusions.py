@@ -31,6 +31,8 @@ PROMPT_ANCHOR = (
     "PRIORIDADE PARA DEFINIR QUERY_SHAPE"
 )
 
+PROMPT_INICIO = "==================================================\nEXCLUSÕES — "
+
 PROMPT_BLOCK = """==================================================
 EXCLUSÕES — "EXCETO", "MENOS", "SEM OS DE", "TIRE OS DE"
 ==================================================
@@ -38,6 +40,8 @@ EXCLUSÕES — "EXCETO", "MENOS", "SEM OS DE", "TIRE OS DE"
 Use changes.exclusions quando o usuário pedir para RETIRAR do resultado os chamados que casem uma condição: "exceto os de…", "com exceção dos de…", "menos os de…", "sem os de…", "tire os de…", "não quero os de…".
 
 changes.exclusions é uma LISTA de grupos. Cada grupo usa as mesmas dimensões de multi_filters (praca, store_name, location_term, analyst_responsible, supplier, requester, category, subcategory), cada uma com uma lista de valores.
+
+ATENÇÃO: a exceção NÃO substitui o resto da pergunta. Primeiro extraia, como filtros normais, tudo o que a mensagem pede além da exceção (status, praça, período, fornecedor, analista…) e SÓ DEPOIS acrescente changes.exclusions. Se a mensagem diz "em aberto", "em atendimento", "concluídos" etc., statuses (e event) continuam obrigatórios. Uma saída com SÓ exclusions, sem os filtros positivos que a mensagem enuncia, está ERRADA.
 
 Lógica: um chamado SAI do resultado quando casa TODAS as dimensões de ALGUM grupo.
 
@@ -54,6 +58,16 @@ changes = {
   "statuses": ["Em Aberto"],
   "exclusions": [ { "subcategory": ["Limpeza de Fachada / Porta"] } ]
 }
+
+"quero os chamados em aberto exceto os de ar condicionado"
+
+changes = {
+  "event": "current_status",
+  "statuses": ["Em Aberto"],
+  "exclusions": [ { "subcategory": ["Ar Condicionado"] } ]
+}
+
+(Sem a exceção, "em aberto" já seria o filtro de status; a exceção só ACRESCENTA exclusions.)
 
 "todos os chamados em aberto, menos os de ar condicionado da praça Oeste do Maranhão"
 
@@ -82,8 +96,8 @@ RULE_ANCHOR = (
 )
 RULE_TEXT = (
     "77-A. \"exceto/menos/sem os de …\" usa changes.exclusions (lista de grupos; E dentro do "
-    "grupo, OU entre grupos), nunca um filtro positivo; \"exclusions\" em clear_fields remove "
-    "todas as exceções;\n"
+    "grupo, OU entre grupos), nunca um filtro positivo, e nunca apaga os filtros positivos da "
+    "mesma mensagem (status, praça…); \"exclusions\" em clear_fields remove todas as exceções;\n"
 )
 
 MESCLA_FUNCAO = """// Exclusões ("exceto os de ..."): lista de grupos, cada grupo no formato de
@@ -293,12 +307,22 @@ def patch_parser(workflow: dict) -> None:
 def patch_prompt(workflow: dict) -> None:
     parametros = _no(workflow, "Interpretar Estado da Consulta")["parameters"]
     texto = parametros["text"]
-    if "EXCLUSÕES — " not in texto:
+    inicio = texto.find(PROMPT_INICIO)
+    if inicio == -1:
         _um(texto, PROMPT_ANCHOR, "bloco do prompt")
         texto = texto.replace(PROMPT_ANCHOR, PROMPT_BLOCK + PROMPT_ANCHOR, 1)
-    if "77-A." not in texto:
+    else:
+        # Já existe: reescreve o bloco inteiro (do cabeçalho até a âncora seguinte),
+        # para que ajustes de texto neste script cheguem ao workflow.
+        fim = texto.index(PROMPT_ANCHOR, inicio)
+        texto = texto[:inicio] + PROMPT_BLOCK + texto[fim:]
+    inicio = texto.find("77-A.")
+    if inicio == -1:
         _um(texto, RULE_ANCHOR, "regra 77")
         texto = texto.replace(RULE_ANCHOR, RULE_ANCHOR + "\n" + RULE_TEXT, 1)
+    else:
+        fim = texto.index("\n", inicio) + 1
+        texto = texto[:inicio] + RULE_TEXT + texto[fim:]
     parametros["text"] = texto
 
 

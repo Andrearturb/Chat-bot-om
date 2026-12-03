@@ -24,7 +24,8 @@ const resultado = route({
   lastDomain: estadoAnterior.domain,
   allowedDomains: Array.isArray(trigger.allowedDomains) ? trigger.allowedDomains : [],
 });
-const estadoPreservado = preservarEstado(estadoAnterior, resultado.domain);
+// Pergunta nova e independente: o interpretador e a mesclagem partem de estado vazio.
+const estadoPreservado = resultado.freshStart ? {} : preservarEstado(estadoAnterior, resultado.domain);
 return [{ json: { ...trigger, ...resultado, estadoPreservado } }];
 """.strip()
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 QUERY_SHAPES = {"count", "list", "group", "ranking", "comparison"}
@@ -87,6 +87,20 @@ class MultiFilterSpec(BaseModel):
         return normalized or None
 
 
+class ExclusionGroup(MultiFilterSpec):
+    """Um grupo de exclusão: o chamado sai quando casa TODAS as dimensões do grupo.
+
+    "Exceto ar-condicionado da praça Oeste" é um único grupo com duas dimensões:
+    sai só o que é ar-condicionado E dessa praça. Vários grupos somam (OU).
+    """
+
+    @model_validator(mode="after")
+    def require_a_dimension(self) -> "ExclusionGroup":
+        if not any(getattr(self, name) for name in MultiFilterSpec.model_fields):
+            raise ValueError("Cada grupo de exclusão precisa de ao menos uma dimensão com valores.")
+        return self
+
+
 class StructuredQueryState(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -112,6 +126,9 @@ class StructuredQueryState(BaseModel):
     # Filtros múltiplos: OR dentro da dimensão, AND entre dimensões.
     multi_filters: MultiFilterSpec | None = None
 
+    # Exclusões ("exceto os de …"): cada grupo é E entre dimensões; grupos são OU.
+    exclusions: list[ExclusionGroup] | None = Field(default=None, max_length=10)
+
     missing_field: str | None = None
     group_by: str | None = None
     limit: int | None = Field(default=None, ge=1, le=200)
@@ -121,6 +138,11 @@ class StructuredQueryState(BaseModel):
     list_limit: int | None = Field(default=None, ge=1, le=200)
     sort_by: Literal["created_on", "completion_date", "visit_date", "ticket"] | None = None
     sort_order: Literal["asc", "desc"] | None = None
+
+    @field_validator("exclusions")
+    @classmethod
+    def empty_exclusions_mean_none(cls, value: list[ExclusionGroup] | None) -> list[ExclusionGroup] | None:
+        return value or None
 
     @field_validator("statuses")
     @classmethod

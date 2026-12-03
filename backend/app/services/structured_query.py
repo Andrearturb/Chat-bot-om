@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import Select, and_, asc, desc, func, or_, select
+from sqlalchemy import Select, and_, asc, desc, false, func, not_, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.service import Service
@@ -383,6 +383,18 @@ def _date_predicates(state: StructuredQueryState) -> list[Any]:
     return predicates
 
 
+def _dimension_predicate(dimension: str, values: list[str], origin: str) -> Any:
+    """Predicado OR de uma dimensão (compartilhado por multi_filters e exclusions)."""
+    if dimension == "location_term":
+        return _location_values_predicate(values)
+
+    column = TEXT_FIELDS.get(dimension)
+    if column is None:
+        raise StructuredQueryError(f"{origin} contém dimensão inválida: {dimension}.")
+
+    return _text_values_predicate(column, values, substring=dimension in SUBSTRING_TEXT_FIELDS)
+
+
 def _build_predicates(state: StructuredQueryState) -> list[Any]:
     predicates = _date_predicates(state)
 
@@ -411,19 +423,18 @@ def _build_predicates(state: StructuredQueryState) -> list[Any]:
         for dimension, values in multi_filters.items():
             if not values:
                 continue
+            predicates.append(_dimension_predicate(dimension, values, "multi_filters"))
 
-            if dimension == "location_term":
-                predicates.append(_location_values_predicate(values))
-                continue
-
-            column = TEXT_FIELDS.get(dimension)
-            if column is None:
-                raise StructuredQueryError(
-                    f"multi_filters contém dimensão inválida: {dimension}."
-                )
-
-            predicates.append(_text_values_predicate(
-                column, values, substring=dimension in SUBSTRING_TEXT_FIELDS))
+    for group in state.exclusions or []:
+        group_predicates = [
+            _dimension_predicate(dimension, values, "exclusions")
+            for dimension, values in group.model_dump(exclude_none=True).items()
+            if values
+        ]
+        if not group_predicates:
+            continue
+        # COALESCE: um campo vazio (NULL) não casa o grupo, então o chamado fica.
+        predicates.append(not_(func.coalesce(and_(*group_predicates), false())))
 
     if state.missing_field is not None:
         column = TEXT_FIELDS[state.missing_field]

@@ -899,3 +899,166 @@ def test_drilldown_contextual_top_category_then_breakdown_by_store(structured_db
             "direction": "increase",
         }
     ]
+
+
+# ── Exclusões ("exceto os de …") ─────────────────────────────────────────────
+# Um chamado é excluído quando casa TODAS as dimensões de ALGUM grupo.
+# Chamado com campo vazio nunca é excluído por engano.
+
+
+def _tickets(result) -> list[str]:
+    return [row["ticket"] for row in result["rows"]]
+
+
+def test_exclusao_simples_mantem_chamado_com_campo_vazio(structured_db):
+    result = execute_structured_query(
+        structured_db,
+        request("list", event="current_status", exclusions=[{"subcategory": ["Luz"]}]),
+    )
+
+    # 1005 não tem subcategoria: continua na lista.
+    assert _tickets(result) == ["1002", "1003", "1005"]
+
+
+def test_exclusao_composta_remove_so_a_intersecao(structured_db):
+    result = execute_structured_query(
+        structured_db,
+        request(
+            "list",
+            event="current_status",
+            exclusions=[{"subcategory": ["Luz"], "praca": ["Natal"]}],
+        ),
+    )
+
+    # Só 1001 é "Luz" E "Natal"; 1004 é "Luz" de Fortaleza e fica.
+    assert _tickets(result) == ["1002", "1003", "1004", "1005"]
+
+
+def test_varios_grupos_de_exclusao_somam(structured_db):
+    result = execute_structured_query(
+        structured_db,
+        request(
+            "list",
+            event="current_status",
+            exclusions=[{"subcategory": ["Luz"]}, {"praca": ["Trairi"]}],
+        ),
+    )
+
+    assert _tickets(result) == ["1002", "1005"]
+
+
+def test_exclusao_combina_com_filtros_positivos(structured_db):
+    result = execute_structured_query(
+        structured_db,
+        request(
+            "list",
+            event="current_status",
+            praca="Natal",
+            statuses=["Em Aberto", "Em atendimento"],
+            exclusions=[{"subcategory": ["Luz"]}],
+        ),
+    )
+
+    assert _tickets(result) == ["1002"]
+
+
+def test_exclusao_vale_para_contagem(structured_db):
+    result = execute_structured_query(
+        structured_db,
+        request("count", event="current_status", exclusions=[{"category": ["Elétrica"]}]),
+    )
+
+    assert result["rows"] == [{"total": 2}]
+
+
+def test_exclusao_vale_para_agrupamento(structured_db):
+    result = execute_structured_query(
+        structured_db,
+        request(
+            "group",
+            event="current_status",
+            group_by="praca",
+            exclusions=[{"category": ["Elétrica"], "praca": ["Natal"]}],
+        ),
+    )
+
+    totals = {row["praca"]: row["total"] for row in result["rows"]}
+    # Natal perde 1001 e 1002 (Elétrica); 1005 (sem categoria) fica.
+    assert totals == {"Natal": 1, "Trairi": 1, "Fortaleza": 1}
+
+
+def test_exclusao_de_fornecedor_usa_substring_como_o_filtro(structured_db):
+    result = execute_structured_query(
+        structured_db,
+        request("list", event="current_status", exclusions=[{"supplier": ["acm"]}]),
+    )
+
+    assert _tickets(result) == ["1002", "1003", "1004"]
+
+
+def test_exclusao_nao_informado_casa_vazio(structured_db):
+    result = execute_structured_query(
+        structured_db,
+        request("list", event="current_status", exclusions=[{"supplier": ["Não informado"]}]),
+    )
+
+    assert _tickets(result) == ["1001", "1003", "1005"]
+
+
+def test_incluir_e_excluir_o_mesmo_valor_da_zero_sem_erro(structured_db):
+    result = execute_structured_query(
+        structured_db,
+        request(
+            "list",
+            event="current_status",
+            multi_filters={"category": ["Elétrica"]},
+            exclusions=[{"category": ["Elétrica"]}],
+        ),
+    )
+
+    assert result["rows"] == []
+
+
+def test_grupo_de_exclusao_sem_dimensao_e_rejeitado():
+    with pytest.raises(ValueError, match="ao menos uma dimensão"):
+        StructuredQueryRequest(
+            query_shape="list",
+            state={"event": "current_status", "exclusions": [{}]},
+        )
+
+
+def test_dimensao_desconhecida_na_exclusao_e_rejeitada():
+    with pytest.raises(ValueError):
+        StructuredQueryRequest(
+            query_shape="list",
+            state={"event": "current_status", "exclusions": [{"cor": ["azul"]}]},
+        )
+
+
+def test_lista_vazia_de_exclusoes_equivale_a_nenhuma(structured_db):
+    result = execute_structured_query(
+        structured_db,
+        request("count", event="current_status", exclusions=[]),
+    )
+
+    assert result["rows"] == [{"total": 5}]
+
+
+def test_exclusao_vale_para_os_itens_de_comparacao(structured_db):
+    payload = StructuredQueryRequest(
+        query_shape="comparison",
+        state={"event": "opened", "date_field": "created_on", "exclusions": [{"praca": ["Natal"]}]},
+        comparison={
+            "dimension": "period",
+            "items": [
+                {"label": "Julho de 2026", "year": 2026, "month": 7},
+                {"label": "Agosto de 2026", "year": 2026, "month": 8},
+            ],
+        },
+    )
+
+    result = execute_structured_query(structured_db, payload)
+
+    totals = {row["label"]: row["total"] for row in result["rows"]}
+    # Julho: 1004. Agosto: 1001, 1002 (Natal, excluídos) e 1003.
+    assert totals == {"Julho de 2026": 1, "Agosto de 2026": 1}

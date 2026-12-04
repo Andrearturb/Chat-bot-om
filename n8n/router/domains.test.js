@@ -15,8 +15,9 @@ const nodes = Object.fromEntries(workflow.nodes.map((node) => [node.name, node])
 function runCode(name, input, references) {
   const code = nodes[name].parameters.jsCode;
   const lookup = (target) => ({ first: () => ({ json: references[target] }) });
-  const result = new Function('$input', '$', code)(
-    { first: () => ({ json: input }) }, lookup,
+  // $json é o item de entrada, como no n8n real.
+  const result = new Function('$input', '$', '$json', code)(
+    { first: () => ({ json: input }) }, lookup, input,
   );
   return result[0].json;
 }
@@ -154,4 +155,20 @@ test('resposta desconhecida mostra os quatro assuntos', () => {
   for (const label of ['corretivos', 'preventivos', 'ativos', 'custos']) {
     assert.match(output, new RegExp(label));
   }
+});
+
+test('aviso de pedido de alteração diz que só consulta e dá exemplos', () => {
+  const output = runCode('Responder Assunto Desconhecido', { motivo: 'escrita' }, {}).output;
+  assert.match(output, /só consulto dados/);
+  assert.match(output, /Tape/);
+  assert.match(output, /exceto os de ar condicionado/);
+  assert.doesNotMatch(output, /Não identifiquei/);
+});
+
+test('aviso de previsão e prazo diz que não há dado e dá exemplos', () => {
+  const output = runCode('Responder Assunto Desconhecido', { motivo: 'previsao' }, {}).output;
+  assert.match(output, /previsões/);
+  assert.match(output, /SLA/);
+  assert.match(output, /compare os chamados/);
+  assert.doesNotMatch(output, /Não identifiquei/);
 });

@@ -119,7 +119,72 @@ function perguntaNova(texto) {
     && !pareceAcompanhamento(v);
 }
 
+// Fora de escopo: o chat só CONSULTA, e só conhece o que já está registrado. Sem esta
+// checagem, "feche todos os chamados do fornecedor X" virava a listagem dos concluídos
+// ("Foram concluídos 175 chamados", que parece que fechou) e "quais estão atrasados?"
+// virava a listagem dos abertos, como se houvesse prazo. A resposta é fixa e traz
+// exemplos do que dá para perguntar; o modelo nem é chamado.
+//
+// Conservador de propósito: verbos de alteração só valem no IMPERATIVO/INFINITIVO logo no
+// começo da mensagem e perto de "chamado", para não confundir com "concluídos",
+// "cancelados", "quero os chamados para aprovar" ou "crie uma tabela dos chamados".
+const PREFIXO_PEDIDO =
+  '(?:(?:oi|ola|bom dia|boa tarde|boa noite|por favor|pf)[,!. ]+)*' +
+  '(?:(?:voce )?(?:pode|poderia|consegue|conseguiria) |quero que (?:voce )?|quero |queria |' +
+  'preciso |gostaria de |favor )?';
+const SUBSTANTIVO_CHAMADO = '(?:chamados?|tickets?|solicitac(?:ao|oes)|ordens?)';
+const ESCRITA = [
+  new RegExp(
+    '^' + PREFIXO_PEDIDO +
+    '(?:fech|encerr|conclu|finaliz|cancel|aprov|reprov|reabr|cri|cadastr|edit|alter|atualiz|' +
+    'apag|delet|atribu|reatribu|transfir)(?:e|a|ue|ar|ir|er)\\b' +
+    '(?: [\\w-]+){0,2} ' + SUBSTANTIVO_CHAMADO + '\\b',
+  ),
+  new RegExp(
+    '^' + PREFIXO_PEDIDO + 'abr(?:a|ir) (?:um|uma|novo|nova)(?: [\\w-]+)? ' +
+    SUBSTANTIVO_CHAMADO + '\\b',
+  ),
+  new RegExp(
+    '^' + PREFIXO_PEDIDO +
+    '(?:mud|alter|atualiz)(?:e|ar) (?:o |a )?' +
+    '(?:status|responsavel|analista|fornecedor|prioridade)\\b.*\\b' + SUBSTANTIVO_CHAMADO + '\\b',
+  ),
+];
+// Não existe prazo/SLA nem previsão nos dados: só o que já aconteceu.
+const FUTURO = new RegExp(
+  '\\b(?:' +
+  '(?:vao|vai|vamos) (?:atrasar|estourar|vencer|ficar atrasad\\w+|ter|abrir|chegar|aumentar|diminuir)|' +
+  'previs(?:ao|oes|to|tos)|prever|preveja|projec(?:ao|oes)|proje(?:te|tar)|' +
+  '(?:semana|mes|ano) que vem|proxim[oa]s? (?:semana|mes|ano|dias?|trimestre)|amanha' +
+  ')\\b',
+);
+// Atraso e prazo só valem como "sem dado" nos chamados corretivos. Preventivas têm
+// o próprio conceito de atraso e ativos têm validade ("extintores vencidos"): ali a
+// pergunta segue para o interpretador do domínio.
+const PRAZO = new RegExp(
+  '\\b(?:sla|prazos?|atrasad[oa]s?|atrasos?|vencid[oa]s?|vencem|vence|estourad[oa]s?)\\b',
+);
+
+function foraDeEscopo(texto) {
+  const v = normalizar(texto).replace(/\s+/g, ' ').trim();
+  if (ESCRITA.some((padrao) => padrao.test(v))) return 'escrita';
+  if (FUTURO.test(v)) return 'previsao';
+  if (
+    PRAZO.test(v) && ENTIDADES.chamado.test(v)
+    && !QUALIFICADORES.preventivo.test(v) && !ENTIDADES.ativo.test(v)
+  ) return 'previsao';
+  return null;
+}
+
 function route({ chatInput, lastDomain, allowedDomains } = {}) {
+  // Antes de qualquer domínio ou permissão: a resposta é fixa e não revela dado algum.
+  const motivo = foraDeEscopo(chatInput);
+  if (motivo) {
+    return {
+      domain: 'desconhecido', contaRazao: null, deniedDomain: null,
+      followUpHint: false, freshStart: false, motivo,
+    };
+  }
   const { entidade, qualificador } = detectar(chatInput);
   const anterior = typeof lastDomain === 'string' && DOMINIOS_VALIDOS.has(lastDomain.trim())
     ? lastDomain.trim()
@@ -140,12 +205,12 @@ function route({ chatInput, lastDomain, allowedDomains } = {}) {
   }
 
   if (!dominio) {
-    return { domain: 'desconhecido', contaRazao: null, deniedDomain: null, followUpHint: false, freshStart: false };
+    return { domain: 'desconhecido', contaRazao: null, deniedDomain: null, followUpHint: false, freshStart: false, motivo: null };
   }
 
   const permitidos = Array.isArray(allowedDomains) ? allowedDomains : [];
   if (!permitidos.includes(dominio)) {
-    return { domain: 'sem_acesso', contaRazao: null, deniedDomain: dominio, followUpHint: false, freshStart: false };
+    return { domain: 'sem_acesso', contaRazao: null, deniedDomain: dominio, followUpHint: false, freshStart: false, motivo: null };
   }
   // A dica só vale quando há estado anterior no MESMO domínio: herdar filtros de
   // outro assunto é o vazamento que preservarEstado existe para evitar.
@@ -153,7 +218,7 @@ function route({ chatInput, lastDomain, allowedDomains } = {}) {
   // Só os chamados corretivos, e só quando há estado deles para descartar.
   const freshStart = anterior === dominio && dominio === 'chamados_corretiva'
     && perguntaNova(chatInput);
-  return { domain: dominio, contaRazao, deniedDomain: null, followUpHint, freshStart };
+  return { domain: dominio, contaRazao, deniedDomain: null, followUpHint, freshStart, motivo: null };
 }
 
 function preservarEstado(estadoAnterior, dominioNovo) {
@@ -171,6 +236,6 @@ function preservarEstado(estadoAnterior, dominioNovo) {
 
 // --- fim da lógica pura; nada abaixo desta linha é injetado no n8n ---
 module.exports = {
-  route, preservarEstado, detectar, normalizar, pareceAcompanhamento, perguntaNova,
+  route, preservarEstado, detectar, normalizar, pareceAcompanhamento, perguntaNova, foraDeEscopo,
   DOMINIOS_VALIDOS, CAMPOS_COMPARTILHADOS, CONTA_RAZAO,
 };

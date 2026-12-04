@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
-const { route, preservarEstado, normalizar, perguntaNova, DOMINIOS_VALIDOS } = require('./route.js');
+const { route, preservarEstado, normalizar, perguntaNova, foraDeEscopo, DOMINIOS_VALIDOS } = require('./route.js');
 
 const TODOS = ['chamados_corretiva', 'chamados_preventiva', 'ativos', 'custos'];
 
@@ -295,4 +295,84 @@ test('resultados sem domínio ou sem acesso não recomeçam', () => {
     rotear('quero os chamados do fornecedor X', { lastDomain: 'chamados_corretiva', allowedDomains: [] }).freshStart,
     false,
   );
+});
+
+
+// --- fora de escopo: o chat só consulta e só conhece o que já está registrado ---
+
+test('pedido de alteração é fora de escopo (escrita)', () => {
+  for (const frase of [
+    'feche todos os chamados do fornecedor Jaefson',
+    'Por favor, cancele o chamado 5387',
+    'pode aprovar os chamados pendentes?',
+    'quero fechar o chamado 123',
+    'preciso encerrar os chamados da praça Natal',
+    'abra um chamado para a loja 4006',
+    'atribua os chamados da praça Natal ao André',
+    'mude o status do chamado 10 para concluído',
+    'apague o chamado 55',
+    'crie um chamado novo de ar condicionado',
+    'reabra os chamados concluídos ontem',
+    'Poderia finalizar os chamados do Jaefson?',
+  ]) {
+    assert.equal(foraDeEscopo(frase), 'escrita', frase);
+  }
+});
+
+test('previsão, prazo e atraso são fora de escopo (sem dado)', () => {
+  for (const frase of [
+    'quais chamados vão atrasar na semana que vem?',
+    'qual a previsão de chamados para o próximo mês?',
+    'quantos chamados vamos ter amanhã?',
+    'quais chamados estão atrasados?',
+    'chamados com SLA estourado',
+    'projete os chamados do ano que vem',
+    'quais chamados estão vencidos?',
+    'qual o prazo dos chamados em aberto?',
+  ]) {
+    assert.equal(foraDeEscopo(frase), 'previsao', frase);
+  }
+});
+
+test('consultas legítimas com as mesmas palavras não são fora de escopo', () => {
+  for (const frase of [
+    'quais chamados foram concluídos em julho?',
+    'quantos chamados foram cancelados?',
+    'quero os chamados aprovados',
+    'quero os chamados para aprovar',
+    'quantos chamados estão abertos?',
+    'quero os chamados que o André fechou',
+    'chamados criados em agosto',
+    'liste os chamados atribuídos ao André',
+    'qual analista mais fechou chamados?',
+    'crie uma tabela dos chamados em aberto',
+    'remova a coluna fornecedor',
+    'todos os chamados em aberto, exclua os de ar condicionado',
+    'quantos chamados foram abertos em julho?',
+    'chamados abertos há mais de 30 dias',
+    'compare os chamados do mês passado com este mês',
+    '',
+    null,
+  ]) {
+    assert.equal(foraDeEscopo(frase), null, String(frase));
+  }
+});
+
+test('fora de escopo vira assunto desconhecido com o motivo, sem consultar nada', () => {
+  const escrita = rotear('feche todos os chamados do fornecedor Jaefson', { lastDomain: 'chamados_corretiva' });
+  assert.equal(escrita.domain, 'desconhecido');
+  assert.equal(escrita.motivo, 'escrita');
+  assert.equal(escrita.freshStart, false);
+  const previsao = rotear('quais chamados vão atrasar na semana que vem?');
+  assert.equal(previsao.domain, 'desconhecido');
+  assert.equal(previsao.motivo, 'previsao');
+  // Consulta comum não carrega motivo.
+  assert.equal(rotear('quantos chamados estão abertos?').motivo, null);
+  assert.equal(rotear('qual a capital da França?').motivo, null);
+});
+
+test('fora de escopo vale mesmo sem permissão: a resposta não revela dado algum', () => {
+  const r = rotear('cancele o chamado 5387', { allowedDomains: [] });
+  assert.equal(r.domain, 'desconhecido');
+  assert.equal(r.motivo, 'escrita');
 });

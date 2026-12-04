@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import Select, and_, asc, desc, false, func, not_, or_, select
+from sqlalchemy import Integer, Select, and_, asc, cast, desc, false, func, not_, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.service import Service
@@ -55,6 +55,10 @@ GROUP_FIELDS = {
     **TEXT_FIELDS,
     "status": Service.status,
 }
+# Agrupamento por tempo ("quantos chamados por mês em 2026?"): não é uma coluna, é uma
+# expressão sobre a data do evento (date_field; sem ele, a data de abertura).
+TIME_GROUPS = ("month", "year")
+DEFAULT_TIME_GROUP_DATE_FIELD = "created_on"
 LIST_FIELDS = (
     Service.ticket,
     Service.status,
@@ -204,7 +208,11 @@ def _validate_state(query_shape: str, state: StructuredQueryState) -> None:
             f"missing_field inválido: {state.missing_field}."
         )
 
-    if state.group_by is not None and state.group_by not in GROUP_FIELDS:
+    if (
+        state.group_by is not None
+        and state.group_by not in GROUP_FIELDS
+        and state.group_by not in TIME_GROUPS
+    ):
         raise StructuredQueryError(f"group_by inválido: {state.group_by}.")
 
     if query_shape in {"group", "ranking"} and state.group_by is None:
@@ -522,6 +530,26 @@ def _count_for_state(db: Session, state: StructuredQueryState) -> int:
 
     value = db.execute(statement).scalar_one()
     return int(value or 0)
+
+
+def _time_group_column(state: StructuredQueryState) -> tuple[Any, Any]:
+    """(expressão do período, coluna de data) do agrupamento por tempo.
+
+    O período vira um inteiro (aaaa ou aaaamm), que ordena cronologicamente e funciona em
+    PostgreSQL e SQLite; o rótulo legível é montado depois, em Python.
+    """
+    date_column = DATE_FIELDS[state.date_field or DEFAULT_TIME_GROUP_DATE_FIELD]
+    year = cast(func.extract("year", date_column), Integer)
+    if state.group_by == "year":
+        return year, date_column
+    return year * 100 + cast(func.extract("month", date_column), Integer), date_column
+
+
+def _time_group_label(group_by: str, value: Any) -> str:
+    number = int(value)
+    if group_by == "year":
+        return str(number)
+    return f"{PORTUGUESE_MONTHS[number % 100]} de {number // 100}"
 
 
 def _normalize_group_label(value: Any) -> str:
@@ -1076,12 +1104,29 @@ def build_structured_query(
     predicates = _build_predicates(state)
     if additional_predicate is not None:
         predicates.append(additional_predicate)
+    time_group = (
+        _time_group_column(state)
+        if request.query_shape in {"group", "ranking"} and state.group_by in TIME_GROUPS
+        else None
+    )
+    if time_group is not None:
+        # Chamado sem a data do evento não pertence a nenhum período.
+        predicates.append(time_group[1].is_not(None))
     where_clause = and_(*predicates) if predicates else None
 
     if request.query_shape == "count":
         statement = select(func.count().label("total"))
     elif request.query_shape == "list":
         statement = select(*LIST_FIELDS).order_by(*_list_ordering(state))
+    elif time_group is not None:
+        period = time_group[0]
+        statement = select(period.label(state.group_by), func.count().label("total"))
+        statement = statement.group_by(period)
+        # Série temporal em ordem cronológica; ranking (mês com mais chamados) pelo total.
+        if request.query_shape == "ranking":
+            statement = statement.order_by(desc("total"), asc(period))
+        else:
+            statement = statement.order_by(asc(period))
     else:
         group_column = GROUP_FIELDS[state.group_by]
         statement = select(group_column.label(state.group_by), func.count().label("total"))
@@ -1149,6 +1194,10 @@ def execute_structured_query(
     result = db.execute(statement)
     columns = list(result.keys())
     raw_rows = [dict(row) for row in result.mappings().all()]
+    group_by = effective_request.state.group_by
+    if effective_request.query_shape in {"group", "ranking"} and group_by in TIME_GROUPS:
+        for row in raw_rows:
+            row[group_by] = _time_group_label(group_by, row[group_by])
 
     # `truncated` continua significando apenas que o limite de segurança de
     # 200 registros foi atingido. Um list_limit pedido pelo usuário não é erro

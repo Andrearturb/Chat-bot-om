@@ -1062,3 +1062,85 @@ def test_exclusao_vale_para_os_itens_de_comparacao(structured_db):
     totals = {row["label"]: row["total"] for row in result["rows"]}
     # Julho: 1004. Agosto: 1001, 1002 (Natal, excluídos) e 1003.
     assert totals == {"Julho de 2026": 1, "Agosto de 2026": 1}
+
+
+# --- agrupamento por tempo: "quantos chamados por mês em 2026?" ---
+
+
+def test_group_por_mes_em_ordem_cronologica(structured_db):
+    result = execute_structured_query(
+        structured_db,
+        request("group", event="opened", date_field="created_on", year=2026, group_by="month"),
+    )
+    assert result["rows"] == [
+        {"month": "Julho de 2026", "total": 1},
+        {"month": "Agosto de 2026", "total": 3},
+        {"month": "Setembro de 2026", "total": 1},
+    ]
+    assert result["columns"] == ["month", "total"]
+
+
+def test_group_por_mes_sem_evento_usa_a_data_de_abertura(structured_db):
+    result = execute_structured_query(structured_db, request("group", group_by="month"))
+    assert [row["total"] for row in result["rows"]] == [1, 3, 1]
+
+
+def test_group_por_mes_respeita_a_data_do_evento(structured_db):
+    result = execute_structured_query(
+        structured_db,
+        request("group", event="completed", date_field="completion_date", year=2026, group_by="month"),
+    )
+    assert result["rows"] == [{"month": "Agosto de 2026", "total": 1}]
+
+
+def test_group_por_mes_ignora_chamados_sem_a_data(structured_db):
+    # Só o chamado 1003 tem conclusão; os demais não entram em nenhum mês.
+    result = execute_structured_query(
+        structured_db,
+        request("group", date_field="completion_date", group_by="month"),
+    )
+    assert result["rows"] == [{"month": "Agosto de 2026", "total": 1}]
+
+
+def test_group_por_mes_com_filtro_de_praca(structured_db):
+    result = execute_structured_query(
+        structured_db,
+        request("group", event="current_status", praca="Natal", group_by="month"),
+    )
+    assert result["rows"] == [
+        {"month": "Agosto de 2026", "total": 2},
+        {"month": "Setembro de 2026", "total": 1},
+    ]
+
+
+def test_group_por_mes_com_excecao(structured_db):
+    result = execute_structured_query(
+        structured_db,
+        request("group", event="current_status", group_by="month", exclusions=[{"praca": ["Natal"]}]),
+    )
+    assert result["rows"] == [
+        {"month": "Julho de 2026", "total": 1},
+        {"month": "Agosto de 2026", "total": 1},
+    ]
+
+
+def test_group_por_ano(structured_db):
+    result = execute_structured_query(structured_db, request("group", group_by="year"))
+    assert result["rows"] == [{"year": "2026", "total": 5}]
+
+
+def test_ranking_por_mes_ordena_pelo_total(structured_db):
+    result = execute_structured_query(
+        structured_db, request("ranking", group_by="month", limit=1)
+    )
+    assert result["rows"] == [{"month": "Agosto de 2026", "total": 3}]
+
+
+def test_group_por_mes_nao_afeta_agrupamento_de_texto(structured_db):
+    result = execute_structured_query(structured_db, request("group", event="current_status", group_by="praca"))
+    assert result["rows"][0] == {"praca": "Natal", "total": 3}
+
+
+def test_agrupamento_por_dimensao_de_tempo_desconhecida_continua_rejeitado():
+    with pytest.raises(StructuredQueryError):
+        build_structured_query(request("group", group_by="week"))

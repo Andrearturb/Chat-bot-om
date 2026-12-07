@@ -22,7 +22,7 @@ Para a primeira carga local, o operador pode copiar a extração para o containe
 
 ## Validação da amostra de 02/10/2026
 
-O comando `qa/verify_cost_sample.py` leu o dCentros atual em modo de consulta e importou a planilha `EXPORT_20261002_160635.XLSX` em um SQLite temporário. Nenhum custo foi escrito no banco operacional nessa validação.
+Um script de verificação (removido junto com a pasta `qa/`) leu o dCentros atual em modo de consulta e importou a planilha `EXPORT_20261002_160635.XLSX` em um SQLite temporário. Nenhum custo foi escrito no banco operacional nessa validação.
 
 | Atribuição | Linhas | Valor líquido |
 |---|---:|---:|

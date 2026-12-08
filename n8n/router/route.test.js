@@ -424,3 +424,30 @@ test('sinais fracos não roubam assuntos que já têm entidade própria', () => 
   assert.equal(rotear('qual a capital da França?').domain, 'desconhecido');
   assert.equal(rotear('oi').domain, 'desconhecido');
 });
+
+test('"me encaminhe", "mande" e "envie" abrem pedido novo como "me mostre"', () => {
+  for (const frase of [
+    'me encaminhe os chamados que tenham o fornecedor Alessandro',
+    'Encaminhar todos os chamados em aberto da praça de Natal',
+    'mande os chamados em atendimento do fornecedor X',
+    'envie a lista de chamados em aberto',
+  ]) {
+    assert.equal(perguntaNova(frase), true, frase);
+  }
+});
+
+test('pedido de apresentação continua sendo continuação, mesmo com "mande"', () => {
+  for (const frase of ['mande em tabela', 'mande em formato de lista', 'encaminhe em tabela os chamados']) {
+    assert.equal(perguntaNova(frase), false, frase);
+  }
+});
+
+test('"máquina" sozinha é ativo', () => {
+  assert.equal(rotear('qual o modelo da maquina da loja do cidade atacadão?').domain, 'ativos');
+  assert.equal(rotear('me encaminhe a lista das maquinas', { lastDomain: 'ativos' }).domain, 'ativos');
+});
+
+test('"em atendimento" é status, não o substantivo chamado: "me mande o em aberto e em atendimento" continua', () => {
+  assert.equal(perguntaNova('me mande o em aberto e em atendimento'), false);
+  assert.equal(perguntaNova('me mande os chamados em aberto e em atendimento'), true);
+});

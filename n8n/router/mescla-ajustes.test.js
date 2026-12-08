@@ -181,3 +181,69 @@ test('"abertos hoje" e "criados hoje" continuam sendo período', () => {
   assert.equal(criados.start_date, '2026-12-08');
   assert.deepEqual(criados.statuses, ['Em Aberto']);
 });
+
+// --- corretivo/preventivo não é categoria ---------------------------------------------
+
+test('"quantos chamados são corretivos?" não vira categoria "Corretivo"', () => {
+  const saida = rodar('quantos chamados sao corretivos?', consulta({ category: 'Corretivo' }));
+  assert.equal(saida.category, null);
+  const sub = rodar('quantos sao preventivos?', consulta({ subcategory: 'Preventivo' }));
+  assert.equal(sub.subcategory, null);
+});
+
+test('categoria de verdade não é apagada', () => {
+  const saida = rodar('chamados de eletrica', consulta({ category: 'Instalações Elétricas' }));
+  assert.equal(saida.category, 'Instalações Elétricas');
+});
+
+// --- "com os fornecedores" ---------------------------------------------------------------
+
+const NATAL = { event: 'current_status', statuses: ['Em Aberto', 'Em atendimento'], praca: 'Natal' };
+
+test('"e com fornecedores atribuídos" filtra os que têm fornecedor, não os sem', () => {
+  const saida = rodar(
+    'e com fornecedores atribuidos',
+    consulta({ missing_field: 'supplier' }, { query_shape: 'list' }),
+    NATAL,
+  );
+  assert.equal(saida.present_field, 'supplier');
+  assert.equal(saida.missing_field, null);
+  assert.equal(saida.praca, 'Natal');
+});
+
+test('"com os fornecedores" no fim da frase pede a coluna, e apaga o "sem" que o modelo pôs', () => {
+  const saida = rodar(
+    'com os fornecedores',
+    consulta({ missing_field: 'supplier' }, { query_shape: 'list' }),
+    { ...NATAL, query_shape: 'list' },
+  );
+  assert.equal(saida.missing_field, null);
+  assert.equal(saida.present_field, undefined);
+  assert.ok(saida.display_fields.includes('supplier'));
+});
+
+test('"sem fornecedor" continua sendo o filtro de vazio', () => {
+  const saida = rodar('chamados sem fornecedor', consulta({ missing_field: 'supplier' }, { query_shape: 'list' }));
+  assert.equal(saida.missing_field, 'supplier');
+  assert.equal(saida.present_field, undefined);
+});
+
+test('"com o fornecedor Alessandro" é filtro por nome, não por preenchimento', () => {
+  const saida = rodar(
+    'chamados com o fornecedor alessandro',
+    consulta({ supplier: 'alessandro' }, { query_shape: 'list' }),
+  );
+  assert.equal(saida.supplier, 'alessandro');
+  assert.equal(saida.present_field, undefined);
+});
+
+test('depois de uma listagem, "com os fornecedores" continua sendo listagem (o modelo agrupava)', () => {
+  const saida = rodar(
+    'com os fornecedores',
+    consulta({ group_by: 'supplier' }, { query_shape: 'group' }),
+    { ...NATAL, query_shape: 'list' },
+  );
+  assert.equal(saida.query_shape, 'list');
+  assert.equal(saida.group_by, null);
+  assert.ok(saida.display_fields.includes('supplier'));
+});

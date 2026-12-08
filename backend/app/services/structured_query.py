@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import difflib
 import unicodedata
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -136,6 +137,71 @@ def _exact_text(column: Any, value: str) -> Any:
     return _fold_column(column) == _fold_text(value)
 
 
+# Erro de digitação ("ar concdicionado", "natall"): se o valor não casa com nada do cadastro, nem por
+# trecho, troca pelo valor cadastrado mais parecido. Só vale para dimensões de vocabulário pequeno.
+FUZZY_CUTOFF = 0.82
+FUZZY_DIMENSIONS = {
+    "praca": Service.praca,
+    "store_name": TapeCenter.name,
+    "category": Service.category,
+    "subcategory": Service.subcategory,
+}
+
+
+def _vocabulary(db: Session, dimension: str) -> dict[str, str]:
+    column = FUZZY_DIMENSIONS[dimension]
+    statement = (
+        select(column)
+        .select_from(Service)
+        .outerjoin(TapeCenter, TapeCenter.record_id == Service.tape_center_record_id)
+        .where(column.is_not(None))
+        .distinct()
+    )
+    return {_fold_text(value): str(value) for value in db.execute(statement).scalars() if str(value).strip()}
+
+
+def _closest_value(value: str, vocabulary: dict[str, str], *, substring: bool) -> str:
+    folded = _fold_text(value)
+    if not folded or folded in vocabulary:
+        return value
+    if substring and any(folded in known for known in vocabulary):
+        return value
+    close = difflib.get_close_matches(folded, list(vocabulary), n=1, cutoff=FUZZY_CUTOFF)
+    return vocabulary[close[0]] if close else value
+
+
+def _resolve_vocabulary(db: Session, state: StructuredQueryState) -> StructuredQueryState:
+    """Corrige erros de digitação nos filtros de praça, loja, categoria e subcategoria."""
+    cache: dict[str, dict[str, str]] = {}
+
+    def fix(dimension: str, value: str) -> str:
+        if dimension not in cache:
+            cache[dimension] = _vocabulary(db, dimension)
+        return _closest_value(value, cache[dimension], substring=dimension in SUBSTRING_TEXT_FIELDS)
+
+    updates: dict[str, Any] = {}
+    for dimension in FUZZY_DIMENSIONS:
+        value = getattr(state, dimension)
+        if value is not None:
+            updates[dimension] = fix(dimension, value)
+
+    def fix_group(group: Any) -> Any:
+        data = group.model_dump(exclude_none=True)
+        changed = {
+            dimension: [fix(dimension, item) for item in values]
+            for dimension, values in data.items()
+            if dimension in FUZZY_DIMENSIONS and values
+        }
+        return group.model_copy(update=changed) if changed else group
+
+    if state.multi_filters is not None:
+        updates["multi_filters"] = fix_group(state.multi_filters)
+    if state.exclusions:
+        updates["exclusions"] = [fix_group(group) for group in state.exclusions]
+
+    return state.model_copy(update=updates) if updates else state
+
+
 def _like_term(value: str) -> str:
     return value.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
@@ -231,6 +297,11 @@ def _validate_state(query_shape: str, state: StructuredQueryState) -> None:
 
     if state.status is not None and state.status not in CANONICAL_STATUSES:
         raise StructuredQueryError(f"status inválido: {state.status}.")
+
+    if state.present_field is not None and (
+        state.present_field not in TEXT_FIELDS and state.present_field not in MISSING_DATE_FIELDS
+    ):
+        raise StructuredQueryError(f"present_field inválido: {state.present_field}.")
 
     if (
         state.missing_field is not None
@@ -476,6 +547,12 @@ def _build_predicates(state: StructuredQueryState) -> list[Any]:
             continue
         # COALESCE: um campo vazio (NULL) não casa o grupo, então o chamado fica.
         predicates.append(not_(func.coalesce(and_(*group_predicates), false())))
+
+    if state.present_field in MISSING_DATE_FIELDS:
+        predicates.append(DATE_FIELDS[state.present_field].is_not(None))
+    elif state.present_field is not None:
+        column = TEXT_FIELDS[state.present_field]
+        predicates.append(and_(column.is_not(None), func.trim(column) != ""))
 
     if state.missing_field in MISSING_DATE_FIELDS:
         # "Sem visita agendada" / "ainda não concluído": a data não existe.
@@ -1219,6 +1296,7 @@ def execute_structured_query(
     effective_state, scope_predicate, resolved_selection = _resolve_selection_context(
         db, request.state, request.selection_context
     )
+    effective_state = _resolve_vocabulary(db, effective_state)
     effective_request = request.model_copy(
         update={
             "state": effective_state,

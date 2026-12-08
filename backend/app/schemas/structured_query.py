@@ -136,6 +136,8 @@ class StructuredQueryState(BaseModel):
     sla_late: bool | None = None
 
     missing_field: str | None = None
+    # O contrário de missing_field: "com fornecedor atribuído" = o campo está preenchido.
+    present_field: str | None = None
     group_by: str | None = None
     limit: int | None = Field(default=None, ge=1, le=200)
 

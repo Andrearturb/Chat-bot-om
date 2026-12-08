@@ -15,7 +15,7 @@ const ENTIDADES = {
   // "ordens?" casava o plural e o radical mas nao "ordem", e "solicitacoes?"
   // nao casava "solicitacao" — os dois singulares que o spec lista.
   chamado: /\b(chamados?|tickets?|ord(?:em|ens) de servico|solicitac(?:ao|oes)|atendimentos?)\b/,
-  ativo: /\b(ativos?|equipamentos?|inventario|climatizacao|climatizadores?|ar(?:es)?[ -]?condicionad[oa]s?|maquinas? de ar|splits?|extintores?|incendio|purificadores?|gelagua|bebedouros?|filtros? de agua|btus?)\b/,
+  ativo: /\b(ativos?|equipamentos?|inventario|climatizacao|climatizadores?|ar(?:es)?[ -]?condicionad[oa]s?|maquinas?|splits?|extintores?|incendio|purificadores?|gelagua|bebedouros?|filtros? de agua|btus?)\b/,
 };
 
 // Sinais fracos de chamado: palavras que só existem nesse assunto, mas não o nomeiam. Só valem
@@ -60,7 +60,11 @@ const ACOMPANHAMENTO = [
 const ABERTURA_PEDIDO = new RegExp(
   '^(?:(?:oi|ola|bom dia|boa tarde|boa noite|por favor|pf)[,!. ]+)*' +
   '(?:quero|queria|gostaria|preciso|liste|lista|listar|' +
-  'me (?:mostre|mostra|traga|traz|de|passe|envie|diga)|mostre|mostrar|traga|exiba|exibir|' +
+  'me (?:mostre|mostra|traga|traz|de|passe|envie|diga|encaminhe|encaminha|mande|manda|' +
+  'reencaminhe|reenvie)|' +
+  // Quem escreve "me encaminhe os chamados do fornecedor X" está pedindo uma lista nova.
+  'encaminhe|encaminhar|encaminha|mande|mandar|envie|enviar|' +
+  'mostre|mostrar|traga|exiba|exibir|' +
   'quais|quantos|quantas)\\b',
 );
 
@@ -123,8 +127,10 @@ function pareceAcompanhamento(texto) {
 
 function perguntaNova(texto) {
   const v = normalizar(texto).replace(/\s+/g, ' ').trim();
+  // O substantivo tem de ser o próprio chamado: "em atendimento" é status, e "me mande o em
+  // aberto e em atendimento" é continuação (mesma praça), não um pedido novo.
   return ABERTURA_PEDIDO.test(v)
-    && ENTIDADES.chamado.test(v)
+    && new RegExp('\\b' + SUBSTANTIVO_CHAMADO + '\\b').test(v)
     && !CONTINUIDADE.test(v)
     && !pareceAcompanhamento(v);
 }

@@ -43,11 +43,12 @@ resultados; a palavra está no texto livre (`services.service_description`). Pre
 busca por trecho no backend (accent-insensitive, como `_fold_column`) e de uma regra no Mesclar para
 as frases "com X", "que falam de X", "que mencionam X".
 
-## 3. Erros de digitação no roteamento
+## 3. Erros de digitação nas palavras-chave do roteamento
 
-"chmados em abrto na praca natall" cai em "não identifiquei o assunto". O roteador é por palavra
-exata. Opções: tolerância a 1 letra nas poucas palavras-chave (chamado, aberto, praça) ou deixar
-como está. Cuidado para não aumentar falso positivo.
+Nos valores de filtro (praça, loja, categoria, subcategoria) o backend já corrige ("natall",
+"ar concdicionado"). Falta nas palavras que decidem o assunto: "chmados em abrto" cai em "não
+identifiquei o assunto", porque o roteador é por palavra exata. Opção: tolerância a 1 letra em
+chamado/aberto/praça. Cuidado com falso positivo.
 
 ## 4. Perguntas que respondem sem avisar que não são suportadas
 
@@ -77,7 +78,12 @@ como está. Cuidado para não aumentar falso positivo.
   aprovação`. A regra de negócio precisa ser decidida e virar regra determinística, não instrução
   de prompt (o modelo ignora instruções novas no prompt de ~88 mil caracteres).
 - "Parado sem ninguém atender" foi lido como "sem analista" em vez de status `Em Aberto`.
-- Não rodar mais de 4 consultas ao mesmo tempo em teste: o limite do modelo gera respostas vazias.
+- **Cota do Gemini grátis é o maior risco de produção.** Os logs mostraram 429: limite de **15
+  requisições/min** e **250 mil tokens de entrada/min** (modelo `gemini-3.5-flash-lite`). Com ~24 mil
+  tokens por turno, ~10 perguntas por minuto esgotam a cota e as demais viram "Error in workflow"
+  (retry de 1,5 s não resolve cota por minuto). Também aparece 503 "modelo sobrecarregado". Em teste,
+  usar 1 consulta por vez com ~7 s de intervalo. Saídas: modelo pago, reduzir o prompt, ou pular o
+  modelo nos casos determinísticos (consulta por número, por exemplo).
 
 ## 7. Custo de tokens (fase 3)
 

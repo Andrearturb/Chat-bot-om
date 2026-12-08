@@ -1277,3 +1277,46 @@ def test_list_offset_pula_as_primeiras_linhas(structured_db):
 def test_list_offset_so_vale_em_listagem():
     with pytest.raises(StructuredQueryError):
         build_structured_query(request("count", list_offset=1))
+
+
+# --- erro de digitação nos filtros -------------------------------------------------------
+
+
+def test_praca_com_erro_de_digitacao_acha_a_mais_parecida(structured_db):
+    assert execute_structured_query(structured_db, request("count", praca="Natall"))["rows"] == [{"total": 3}]
+
+
+def test_subcategoria_com_erro_de_digitacao(structured_db):
+    assert execute_structured_query(structured_db, request("count", subcategory="Tomda"))["rows"] == [{"total": 1}]
+
+
+def test_erro_de_digitacao_tambem_vale_em_excecao_e_multi_filters(structured_db):
+    excecao = execute_structured_query(structured_db, request("count", exclusions=[{"subcategory": ["Pintra"]}]))
+    assert excecao["rows"] == [{"total": 4}]
+    multi = execute_structured_query(
+        structured_db, request("count", multi_filters={"praca": ["Natall", "Trairi"]})
+    )
+    assert multi["rows"] == [{"total": 4}]
+
+
+def test_valor_sem_parecido_continua_sem_resultado_e_trecho_nao_e_corrigido(structured_db):
+    assert execute_structured_query(structured_db, request("count", praca="Atlantida"))["rows"] == [{"total": 0}]
+    # "lu" é trecho de "Luz": fica como está, sem ser trocado por outro valor.
+    assert execute_structured_query(structured_db, request("count", subcategory="lu"))["rows"] == [{"total": 2}]
+
+
+# --- campo preenchido (o contrário de "sem ...") ----------------------------------------
+
+
+def test_present_field_traz_so_os_com_fornecedor(structured_db):
+    assert execute_structured_query(structured_db, request("count", present_field="supplier"))["rows"] == [{"total": 3}]
+    assert execute_structured_query(structured_db, request("count", missing_field="supplier"))["rows"] == [{"total": 2}]
+
+
+def test_present_field_de_data(structured_db):
+    assert execute_structured_query(structured_db, request("count", present_field="visit_date"))["rows"] == [{"total": 3}]
+
+
+def test_present_field_desconhecido_e_rejeitado():
+    with pytest.raises(StructuredQueryError):
+        build_structured_query(request("count", present_field="ticket"))

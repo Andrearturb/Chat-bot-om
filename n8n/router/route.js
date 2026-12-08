@@ -24,6 +24,7 @@ const ENTIDADES = {
 const CHAMADO_FRACO = new RegExp(
   '\\b(?:em aberto|abert[oa]s|visitas?|visitad[oa]s?|concluid[oa]s?|' +
   'pendentes? de aprovacao|nao aprovad[oa]s?|' +
+  '(?:tempo|prazo)s? medios?|tempo de (?:conclusao|resolucao|atendimento)|' +
   'fornecedor(?:es)?|analistas?|requisitantes?|solicitantes?)\\b',
 );
 

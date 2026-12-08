@@ -50,12 +50,36 @@ Nos valores de filtro (praça, loja, categoria, subcategoria) o backend já corr
 identifiquei o assunto", porque o roteador é por palavra exata. Opção: tolerância a 1 letra em
 chamado/aberto/praça. Cuidado com falso positivo.
 
-## 4. Perguntas que respondem sem avisar que não são suportadas
+## 4. Métricas: o que já existe e o que falta
 
-- "Tempo médio para concluir um chamado" responde uma contagem (`Há 5496 chamados`).
-- "Percentual de cada" repete a tabela de totais, sem percentual.
-- Decidir: implementar (média de `completion_date - created_on`, coluna de percentual) ou devolver
-  um aviso fixo, como já existe para escrita/previsão (`add_fora_escopo.py`).
+Já funciona (`add_metricas.py`, `structured_metrics.py`, número calculado no SQL):
+
+- **Média**: "média de chamados abertos por mês/semana/dia/ano" (padrão: mês), com ou sem agrupamento
+  ("média por praça por mês"). Divide pelo período da pergunta; sem período, vai do primeiro ao último
+  chamado do conjunto; o fim nunca passa de hoje.
+- **Percentual**: "% de concluídos", "% de Natal em relação ao total", "participação de cada praça",
+  "% sem visita". Mostra a fração e a base de comparação.
+- **Tempo médio** em dias da abertura até a conclusão ou a visita, geral ou por grupo.
+
+Falta:
+
+- A métrica vale só para a pergunta em que foi pedida: "e por semana?" depois de uma média não
+  funciona (precisaria de coluna nova na Data Table para lembrar a métrica).
+- Estados e siglas de praça (feito): RN/Rio Grande do Norte = Natal, RN Sul, Mossoró, Litoral Norte,
+  Litoral Sul, Escritório;
+  Maranhão = São Luís, Oeste do Maranhão; Paraíba = Campina Grande, Leste da Paraíba e a praça
+  cadastrada "Paraíba"; Ceará = Oeste do Ceará; OCE, OMA e "Leste" são siglas de uma praça. A lista
+  é fixa em `backend/app/services/praca_aliases.py`; praça nova entra lá.
+- "Compare o RN com o Maranhão" sem a palavra "chamados" cai em "assunto desconhecido": o roteador
+  não trata estado ou sigla de praça como sinal de chamado.
+- Série por semana ou por dia ("chamados por semana", "média por dia da semana") não existe no
+  agrupamento; só mês e ano.
+- Ranking de tempo médio mostra praça com poucos chamados no topo (ex.: 27 chamados); considerar
+  mínimo de amostra.
+- Idade dos chamados ainda abertos ("há quanto tempo, em média, estão abertos?") e percentual de
+  atrasados dependem do SLA (item 1).
+- "Percentual de ar condicionado em relação às demais categorias" quando o modelo devolve
+  agrupamento por categoria com a subcategoria como filtro.
 
 ## 5. Acabamentos pequenos
 

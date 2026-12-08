@@ -135,6 +135,15 @@ class StructuredQueryState(BaseModel):
     # Marca de SLA: True = só os atrasados; False = só os que não estão atrasados.
     sla_late: bool | None = None
 
+    # Métrica calculada em cima do mesmo conjunto filtrado (None = contagem simples):
+    #   average  -> total dividido pelas unidades de tempo do período (metric_unit; padrão mês);
+    #   percent  -> participação do conjunto num total (percent_of diz o que sai do denominador);
+    #   avg_days -> tempo médio, em dias, da abertura até days_to (padrão: a conclusão).
+    metric: Literal["average", "percent", "avg_days"] | None = None
+    metric_unit: Literal["day", "week", "month", "year"] | None = None
+    percent_of: str | None = Field(default=None, max_length=40)
+    days_to: Literal["completion_date", "visit_date"] | None = None
+
     missing_field: str | None = None
     # O contrário de missing_field: "com fornecedor atribuído" = o campo está preenchido.
     present_field: str | None = None
@@ -330,6 +339,10 @@ class StructuredQueryResponse(BaseModel):
     list_limit: int | None = None
     sort_by: str | None = None
     sort_order: str | None = None
+    # Detalhes da métrica pedida (média, percentual, tempo médio); None na contagem simples.
+    metric: dict[str, Any] | None = None
+    # Estado ou sigla de praça ("RN", "OCE") desdobrado em praças cadastradas; None nos demais casos.
+    praca_resolvida: dict[str, Any] | None = None
     comparison: ComparisonResult | None = None
     breakdown: list[ComparisonBreakdownRow] | None = None
     driver_analysis: ComparisonDriverAnalysis | None = None

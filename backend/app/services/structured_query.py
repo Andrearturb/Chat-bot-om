@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.models.service import Service
 from app.models.tape_center import TapeCenter
+from app.services.praca_aliases import descrever, e_apelido, expandir_pracas, pracas_de
 from app.schemas.structured_query import (
     BREAKDOWN_DIMENSIONS,
     BREAKDOWN_ORDERS,
@@ -175,6 +176,8 @@ def _resolve_vocabulary(db: Session, state: StructuredQueryState) -> StructuredQ
     cache: dict[str, dict[str, str]] = {}
 
     def fix(dimension: str, value: str) -> str:
+        if dimension == "praca" and e_apelido(value):
+            return value  # estado ou sigla: o filtro desdobra em praças, não é erro de digitação
         if dimension not in cache:
             cache[dimension] = _vocabulary(db, dimension)
         return _closest_value(value, cache[dimension], substring=dimension in SUBSTRING_TEXT_FIELDS)
@@ -221,6 +224,8 @@ SUBSTRING_TEXT_FIELDS = {"supplier", "category", "subcategory", "requester", "an
 
 
 def _text_match(field_name: str, column: Any, value: str) -> Any:
+    if field_name == "praca" and e_apelido(value):
+        return _text_values_predicate(column, pracas_de(value))
     if field_name in SUBSTRING_TEXT_FIELDS:
         return _substring_text(column, value)
     return _exact_text(column, value)
@@ -265,9 +270,11 @@ def _text_values_predicate(column: Any, values: list[str], *, substring: bool = 
 
 
 def _location_values_predicate(values: list[str]) -> Any:
+    # O nome da loja casa com o texto original; a praça também casa com o estado ou sigla
+    # ("RN", "OCE") desdobrado nas praças cadastradas.
     return or_(
         _text_values_predicate(TapeCenter.name, values),
-        _text_values_predicate(Service.praca, values),
+        _text_values_predicate(Service.praca, expandir_pracas(values)),
     )
 
 
@@ -324,6 +331,11 @@ def _validate_state(query_shape: str, state: StructuredQueryState) -> None:
 
     if query_shape == "ranking" and state.limit is None:
         raise StructuredQueryError("ranking exige limit.")
+
+    # Importado aqui porque structured_metrics usa os helpers deste módulo.
+    from app.services.structured_metrics import validate_metric
+
+    validate_metric(query_shape, state)
 
     list_options = (state.list_limit, state.sort_by, state.sort_order, state.list_offset)
     if query_shape != "list" and any(value is not None for value in list_options):
@@ -504,6 +516,9 @@ def _dimension_predicate(dimension: str, values: list[str], origin: str) -> Any:
     if column is None:
         raise StructuredQueryError(f"{origin} contém dimensão inválida: {dimension}.")
 
+    if dimension == "praca":
+        values = expandir_pracas(values)
+
     return _text_values_predicate(column, values, substring=dimension in SUBSTRING_TEXT_FIELDS)
 
 
@@ -516,12 +531,7 @@ def _build_predicates(state: StructuredQueryState) -> list[Any]:
             predicates.append(_text_match(field_name, column, field_value))
 
     if state.location_term is not None:
-        predicates.append(
-            or_(
-                _exact_text(TapeCenter.name, state.location_term),
-                _exact_text(Service.praca, state.location_term),
-            )
-        )
+        predicates.append(_location_values_predicate([state.location_term]))
 
     statuses = state.statuses
     if statuses is None and state.status is not None:
@@ -949,6 +959,9 @@ def _selection_scope_predicate(context: SelectionContextSpec) -> Any | None:
     if column is None:
         return None
 
+    if dimension == "praca":
+        values = expandir_pracas(values)
+
     return _text_values_predicate(column, values)
 
 
@@ -1343,7 +1356,7 @@ def execute_structured_query(
     truncated = uses_safety_limit and len(raw_rows) > MAX_LIST_ROWS
     rows = raw_rows[:MAX_LIST_ROWS] if truncated else raw_rows
 
-    return {
+    response = {
         "success": True,
         "query_shape": effective_request.query_shape,
         "row_count": len(rows),
@@ -1354,8 +1367,17 @@ def execute_structured_query(
         "list_limit": effective_request.state.list_limit if is_list else None,
         "sort_by": effective_request.state.sort_by if is_list else None,
         "sort_order": effective_request.state.sort_order if is_list else None,
+        "metric": None,
         "comparison": None,
         "breakdown": None,
         "driver_analysis": None,
         "resolved_selection": resolved_selection,
+        "praca_resolvida": descrever(
+            effective_request.state.praca or effective_request.state.location_term
+        ),
     }
+    if effective_request.state.metric is not None:
+        from app.services.structured_metrics import apply_metric
+
+        response = apply_metric(db, effective_request, response, scope_predicate)
+    return response

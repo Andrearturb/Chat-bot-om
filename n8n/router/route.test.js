@@ -411,6 +411,8 @@ test('sinais fracos de chamado: sem dizer "chamado", abertos/visitas/fornecedor 
     'quais os concluídos de ontem?',
     'pendentes de aprovação',
     'ranking de fornecedores',
+    'qual o tempo médio de conclusão em Natal?',
+    'prazo médio de resolução por praça',
     'chamados', // já nomeia
   ]) {
     assert.equal(rotear(frase).domain, 'chamados_corretiva', frase);

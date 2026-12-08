@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 
 import pytest
 from sqlalchemy import create_engine
@@ -1320,3 +1320,213 @@ def test_present_field_de_data(structured_db):
 def test_present_field_desconhecido_e_rejeitado():
     with pytest.raises(StructuredQueryError):
         build_structured_query(request("count", present_field="ticket"))
+
+
+# --------------------------------------------------------------------------- métricas
+
+
+@pytest.fixture
+def hoje_30_set(monkeypatch):
+    from app.services import structured_metrics
+
+    monkeypatch.setattr(structured_metrics, "_today", lambda: date(2026, 9, 30))
+
+
+def test_media_por_mes_e_o_padrao(structured_db, hoje_30_set):
+    # 2026 até hoje (30/09) = 9 meses; 5 chamados abertos / 9.
+    result = execute_structured_query(
+        structured_db,
+        request("count", event="opened", date_field="created_on", year=2026, metric="average"),
+    )
+    assert result["rows"] == [{"total": 5, "average": 0.6}]
+    assert result["metric"]["unit"] == "month"
+    assert result["metric"]["units"] == 9.0
+    assert result["metric"]["period_end"] == "2026-09-30"
+
+
+def test_media_por_semana(structured_db, hoje_30_set):
+    # agosto inteiro = 31 dias = 4,43 semanas; 3 chamados abertos em agosto.
+    result = execute_structured_query(
+        structured_db,
+        request("count", event="opened", date_field="created_on", year=2026, month=8, metric="average", metric_unit="week"),
+    )
+    assert result["rows"][0]["total"] == 3
+    assert result["rows"][0]["average"] == 0.7
+    assert result["metric"]["units"] == 4.43
+
+
+def test_media_por_dia_e_por_ano(structured_db, hoje_30_set):
+    por_dia = execute_structured_query(
+        structured_db,
+        request("count", event="opened", date_field="created_on", year=2026, month=8, metric="average", metric_unit="day"),
+    )
+    assert por_dia["rows"][0]["average"] == 0.1  # 3 / 31
+    por_ano = execute_structured_query(
+        structured_db,
+        request("count", event="opened", date_field="created_on", year=2026, metric="average", metric_unit="year"),
+    )
+    assert por_ano["metric"]["units"] == 0.75  # 9 meses
+
+
+def test_media_sem_periodo_usa_do_primeiro_ao_ultimo_chamado(structured_db, hoje_30_set):
+    # Natal: de 01/08 a 01/09 = 1 mês + 1/30 de mês; 3 chamados.
+    result = execute_structured_query(
+        structured_db, request("count", event="current_status", praca="Natal", metric="average")
+    )
+    assert result["metric"]["period_start"] == "2026-08-01"
+    assert result["metric"]["period_end"] == "2026-09-01"
+    assert result["rows"][0]["average"] == 2.9
+
+
+def test_media_sem_chamados_nao_divide_por_zero(structured_db, hoje_30_set):
+    result = execute_structured_query(
+        structured_db, request("count", event="current_status", praca="Mossoró", metric="average")
+    )
+    assert result["rows"][0]["total"] == 0
+    assert result["rows"][0]["average"] is None
+
+
+def test_media_por_grupo(structured_db, hoje_30_set):
+    result = execute_structured_query(
+        structured_db,
+        request("group", event="opened", date_field="created_on", year=2026, month=8, group_by="praca", metric="average", metric_unit="month"),
+    )
+    by_praca = {row["praca"]: row["average"] for row in result["rows"]}
+    assert by_praca == {"Natal": 2.0, "Trairi": 1.0}
+    assert "average" in result["columns"]
+
+
+def test_meses_do_periodo_contam_fracao_do_mes_parcial():
+    from app.services.structured_metrics import months_in_period, units_in_period
+
+    assert months_in_period(date(2026, 1, 1), date(2026, 1, 31)) == 1.0
+    assert months_in_period(date(2026, 1, 1), date(2026, 3, 15)) == pytest.approx(2 + 15 / 31)
+    assert units_in_period(date(2026, 1, 1), date(2026, 12, 31), "year") == pytest.approx(1.0)
+    assert units_in_period(date(2026, 3, 2), date(2026, 3, 8), "week") == 1.0
+
+
+def test_percentual_tira_a_caracteristica_e_mantem_o_escopo(structured_db):
+    # "Qual % dos chamados de Natal estão em aberto?": 1 de 3.
+    result = execute_structured_query(
+        structured_db,
+        request("count", event="current_status", praca="Natal", statuses=["Em Aberto"], metric="percent"),
+    )
+    assert result["metric"]["numerator"] == 1
+    assert result["metric"]["denominator"] == 3
+    assert result["rows"][0]["percent"] == 33.3
+    assert result["metric"]["relaxed"] == ["statuses"]
+
+
+def test_percentual_de_escopo_usa_o_total_do_periodo(structured_db):
+    # "Qual % dos chamados é de Natal?": 3 de 5.
+    result = execute_structured_query(
+        structured_db, request("count", event="current_status", praca="Natal", metric="percent")
+    )
+    assert (result["metric"]["numerator"], result["metric"]["denominator"]) == (3, 5)
+    assert result["rows"][0]["percent"] == 60.0
+
+
+def test_percentual_em_relacao_ao_total_tira_tudo_menos_o_periodo(structured_db):
+    result = execute_structured_query(
+        structured_db,
+        request("count", event="current_status", praca="Natal", statuses=["Em Aberto"], metric="percent", percent_of="total"),
+    )
+    assert (result["metric"]["numerator"], result["metric"]["denominator"]) == (1, 5)
+
+
+def test_percentual_em_relacao_a_uma_dimensao(structured_db):
+    # Natal + Elétrica em relação a Natal: tira só a categoria.
+    result = execute_structured_query(
+        structured_db,
+        request("count", event="current_status", praca="Natal", category="Elétrica", metric="percent", percent_of="category"),
+    )
+    assert (result["metric"]["numerator"], result["metric"]["denominator"]) == (2, 3)
+
+
+def test_percentual_respeita_o_periodo(structured_db):
+    # Em agosto, Natal tem 2 dos 3 chamados abertos.
+    result = execute_structured_query(
+        structured_db,
+        request("count", event="opened", date_field="created_on", year=2026, month=8, praca="Natal", metric="percent"),
+    )
+    assert (result["metric"]["numerator"], result["metric"]["denominator"]) == (2, 3)
+
+
+def test_percentual_por_grupo_soma_cem(structured_db):
+    result = execute_structured_query(
+        structured_db, request("group", event="current_status", group_by="praca", metric="percent")
+    )
+    by_praca = {row["praca"]: row["percent"] for row in result["rows"]}
+    assert by_praca == {"Natal": 60.0, "Trairi": 20.0, "Fortaleza": 20.0}
+    assert result["metric"]["denominator"] == 5
+
+
+def test_percentual_por_mes_so_conta_quem_tem_data(structured_db):
+    result = execute_structured_query(
+        structured_db,
+        request("group", event="opened", date_field="created_on", year=2026, group_by="month", metric="percent"),
+    )
+    assert [row["percent"] for row in result["rows"]] == [20.0, 60.0, 20.0]
+
+
+def test_ranking_com_percentual_mantem_a_ordem_e_o_total_geral(structured_db):
+    result = execute_structured_query(
+        structured_db, request("ranking", event="current_status", group_by="praca", limit=1, metric="percent")
+    )
+    assert result["rows"] == [{"praca": "Natal", "total": 3, "percent": 60.0}]
+    assert result["metric"]["denominator"] == 5
+
+
+def test_tempo_medio_ate_a_conclusao(structured_db):
+    result = execute_structured_query(
+        structured_db, request("count", event="current_status", metric="avg_days")
+    )
+    # Só o 1003 está concluído: abriu em 20/08, concluiu em 21/08.
+    assert result["metric"] == {"kind": "avg_days", "days_to": "completion_date", "average": 1.0, "sample": 1}
+    assert result["rows"] == [{"avg_days": 1.0, "total": 1}]
+
+
+def test_tempo_medio_ate_a_visita(structured_db):
+    result = execute_structured_query(
+        structured_db, request("count", event="current_status", metric="avg_days", days_to="visit_date")
+    )
+    # 1001: 1 dia, 1003: 2 dias, 1004: 5 dias.
+    assert result["metric"]["average"] == 2.7
+    assert result["metric"]["sample"] == 3
+
+
+def test_tempo_medio_por_grupo_ordena_do_maior(structured_db):
+    result = execute_structured_query(
+        structured_db,
+        request("group", event="current_status", group_by="praca", metric="avg_days", days_to="visit_date"),
+    )
+    assert [(row["praca"], row["avg_days"]) for row in result["rows"]] == [
+        ("Fortaleza", 5.0),
+        ("Trairi", 2.0),
+        ("Natal", 1.0),
+    ]
+
+
+def test_ranking_de_tempo_medio_aceita_ordem_crescente(structured_db):
+    result = execute_structured_query(
+        structured_db,
+        request("ranking", event="current_status", group_by="praca", limit=1, ranking_order="asc", metric="avg_days", days_to="visit_date"),
+    )
+    assert [row["praca"] for row in result["rows"]] == ["Natal"]
+
+
+@pytest.mark.parametrize(
+    "shape,state",
+    [
+        ("list", dict(metric="average")),
+        ("count", dict(metric_unit="week")),
+        ("count", dict(percent_of="total")),
+        ("count", dict(days_to="visit_date")),
+        ("count", dict(metric="percent", percent_of="inexistente")),
+        ("count", dict(metric="average", percent_of="total")),
+        ("group", dict(group_by="month", date_field="created_on", metric="average")),
+    ],
+)
+def test_metrica_invalida_e_rejeitada(structured_db, shape, state):
+    with pytest.raises(StructuredQueryError):
+        execute_structured_query(structured_db, request(shape, event="current_status", **state))

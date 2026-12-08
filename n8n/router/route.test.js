@@ -376,3 +376,51 @@ test('fora de escopo vale mesmo sem permissão: a resposta não revela dado algu
   assert.equal(r.domain, 'desconhecido');
   assert.equal(r.motivo, 'escrita');
 });
+
+test('refinar chamados com "ar condicionado" fica nos chamados, em vez de ir para os ativos', () => {
+  for (const frase of [
+    'agora só os de ar condicionado',
+    'e os de climatização?',
+    'dentro desses, os de ar-condicionado',
+  ]) {
+    const r = rotear(frase, { lastDomain: 'chamados_corretiva' });
+    assert.equal(r.domain, 'chamados_corretiva', frase);
+  }
+});
+
+test('"ar condicionado" sem conversa de chamados continua indo para os ativos', () => {
+  assert.equal(rotear('quantos ar condicionado temos na loja 4006?').domain, 'ativos');
+  assert.equal(rotear('agora só os de ar condicionado', { lastDomain: 'ativos' }).domain, 'ativos');
+  assert.equal(rotear('agora só os de ar condicionado').domain, 'ativos');
+});
+
+test('equipamento inequívoco continua sendo outro assunto mesmo no meio de chamados', () => {
+  assert.equal(rotear('agora quantos extintores tem na loja 4006?', { lastDomain: 'chamados_corretiva' }).domain, 'ativos');
+  assert.equal(rotear('e o inventário de ar condicionado?', { lastDomain: 'chamados_corretiva' }).domain, 'ativos');
+  assert.equal(rotear('quantos splits de ar condicionado tem?', { lastDomain: 'chamados_corretiva' }).domain, 'ativos');
+});
+
+test('pergunta de ar condicionado sem marcador de continuidade não é refinamento', () => {
+  assert.equal(rotear('quantos ar condicionado temos?', { lastDomain: 'chamados_corretiva' }).domain, 'ativos');
+});
+
+test('sinais fracos de chamado: sem dizer "chamado", abertos/visitas/fornecedor levam aos chamados', () => {
+  for (const frase of [
+    'quantos tão abertos agora?',
+    'quantas visitas foram realizadas em novembro?',
+    'quais os concluídos de ontem?',
+    'pendentes de aprovação',
+    'ranking de fornecedores',
+    'chamados', // já nomeia
+  ]) {
+    assert.equal(rotear(frase).domain, 'chamados_corretiva', frase);
+  }
+});
+
+test('sinais fracos não roubam assuntos que já têm entidade própria', () => {
+  assert.equal(rotear('quanto gastamos com o fornecedor X?').domain, 'custos');
+  assert.equal(rotear('extintores abertos na loja 4006').domain, 'ativos');
+  assert.equal(rotear('quantas preventivas concluídas?').domain, 'chamados_preventiva');
+  assert.equal(rotear('qual a capital da França?').domain, 'desconhecido');
+  assert.equal(rotear('oi').domain, 'desconhecido');
+});

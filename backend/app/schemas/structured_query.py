@@ -129,6 +129,12 @@ class StructuredQueryState(BaseModel):
     # Exclusões ("exceto os de …"): cada grupo é E entre dimensões; grupos são OU.
     exclusions: list[ExclusionGroup] | None = Field(default=None, max_length=10)
 
+    # Consulta por número ("me fala do chamado 4566"): casa o ticket exato.
+    ticket: str | None = Field(default=None, max_length=40)
+
+    # Marca de SLA: True = só os atrasados; False = só os que não estão atrasados.
+    sla_late: bool | None = None
+
     missing_field: str | None = None
     group_by: str | None = None
     limit: int | None = Field(default=None, ge=1, le=200)
@@ -136,6 +142,10 @@ class StructuredQueryState(BaseModel):
     # Opções estruturais específicas de listagens.
     # `limit` continua reservado para ranking/group; listagens usam list_limit.
     list_limit: int | None = Field(default=None, ge=1, le=200)
+    # "Detalhe o segundo": pula as primeiras N linhas da mesma ordenação.
+    list_offset: int | None = Field(default=None, ge=0, le=199)
+    # Ranking do fim para o começo ("as 5 com menos chamados"); sem isso, do maior para o menor.
+    ranking_order: Literal["asc", "desc"] | None = None
     sort_by: Literal["created_on", "completion_date", "visit_date", "ticket"] | None = None
     sort_order: Literal["asc", "desc"] | None = None
 

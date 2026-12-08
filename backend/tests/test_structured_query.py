@@ -1144,3 +1144,136 @@ def test_group_por_mes_nao_afeta_agrupamento_de_texto(structured_db):
 def test_agrupamento_por_dimensao_de_tempo_desconhecida_continua_rejeitado():
     with pytest.raises(StructuredQueryError):
         build_structured_query(request("group", group_by="week"))
+
+
+# --- busca tolerante: acento, caixa e trecho -------------------------------------------
+
+
+def test_praca_sem_acento_e_em_outra_caixa_acha_o_valor_cadastrado(structured_db):
+    # "Elétrica" está cadastrada com acento; o usuário digita "eletrica".
+    result = execute_structured_query(structured_db, request("count", category="eletrica"))
+    assert result["rows"] == [{"total": 3}]
+
+
+def test_categoria_casa_por_trecho(structured_db):
+    # "Elét" é parte de "Elétrica": o usuário raramente digita o nome completo da categoria.
+    result = execute_structured_query(structured_db, request("count", category="ELÉT"))
+    assert result["rows"] == [{"total": 3}]
+
+
+def test_subcategoria_casa_por_trecho_e_nao_confunde_com_outra(structured_db):
+    assert execute_structured_query(structured_db, request("count", subcategory="lu"))["rows"] == [{"total": 2}]
+    assert execute_structured_query(structured_db, request("count", subcategory="pint"))["rows"] == [{"total": 1}]
+
+
+def test_trecho_de_categoria_tambem_vale_em_excecao(structured_db):
+    result = execute_structured_query(structured_db, request("count", exclusions=[{"category": ["eletrica"]}]))
+    # Sobram o Civil e o chamado sem categoria (NULL não casa o grupo, então fica).
+    assert result["rows"] == [{"total": 2}]
+
+
+def test_praca_continua_exata_mas_sem_acento(structured_db):
+    assert execute_structured_query(structured_db, request("count", praca="natal"))["rows"] == [{"total": 3}]
+    # Trecho não vale para praça: "Nat" não é Natal.
+    assert execute_structured_query(structured_db, request("count", praca="Nat"))["rows"] == [{"total": 0}]
+
+
+# --- consulta por número do chamado ----------------------------------------------------
+
+
+def test_ticket_devolve_so_aquele_chamado(structured_db):
+    result = execute_structured_query(structured_db, request("list", ticket="1003"))
+    assert [r["ticket"] for r in result["rows"]] == ["1003"]
+
+
+def test_ticket_inexistente_nao_devolve_nada(structured_db):
+    result = execute_structured_query(structured_db, request("list", ticket="99999"))
+    assert result["rows"] == []
+
+
+# --- SLA --------------------------------------------------------------------------------
+
+
+def _marcar_atrasados(db, *tickets):
+    for service in db.query(Service).filter(Service.ticket.in_(tickets)):
+        service.sla_late = "Atrasado"
+    db.commit()
+
+
+def test_sla_atrasado_filtra_so_os_marcados(structured_db):
+    _marcar_atrasados(structured_db, "1001", "1003")
+    assert execute_structured_query(structured_db, request("count", sla_late=True))["rows"] == [{"total": 2}]
+
+
+def test_sla_false_traz_os_que_nao_estao_atrasados_incluindo_sem_marca(structured_db):
+    _marcar_atrasados(structured_db, "1001", "1003")
+    assert execute_structured_query(structured_db, request("count", sla_late=False))["rows"] == [{"total": 3}]
+
+
+def test_sla_combina_com_agrupamento(structured_db):
+    _marcar_atrasados(structured_db, "1001", "1002", "1003")
+    result = execute_structured_query(structured_db, request("group", sla_late=True, group_by="praca"))
+    assert result["rows"] == [{"praca": "Natal", "total": 2}, {"praca": "Trairi", "total": 1}]
+
+
+# --- ranking sem o grupo vazio -----------------------------------------------------------
+
+
+def test_ranking_de_fornecedor_nao_abre_com_chamados_sem_fornecedor(structured_db):
+    result = execute_structured_query(structured_db, request("ranking", group_by="supplier", limit=3))
+    assert [r["supplier"] for r in result["rows"]] == ["Acme", "Beta"]
+
+
+def test_group_de_fornecedor_continua_mostrando_o_grupo_vazio(structured_db):
+    result = execute_structured_query(structured_db, request("group", group_by="supplier"))
+    assert {"supplier": None, "total": 2} in result["rows"]
+
+
+# --- nomes por trecho, datas ausentes, ranking invertido, "o segundo" ------------------------
+
+
+def test_requisitante_e_analista_casam_por_nome_parcial(structured_db):
+    assert execute_structured_query(structured_db, request("count", requester="ru"))["rows"] == [{"total": 3}]
+    assert execute_structured_query(structured_db, request("count", analyst_responsible="BI"))["rows"] == [{"total": 2}]
+
+
+def test_chamados_sem_visita(structured_db):
+    result = execute_structured_query(structured_db, request("count", missing_field="visit_date"))
+    assert result["rows"] == [{"total": 2}]
+
+
+def test_chamados_sem_data_de_conclusao(structured_db):
+    result = execute_structured_query(structured_db, request("count", missing_field="completion_date"))
+    assert result["rows"] == [{"total": 4}]
+
+
+def test_missing_field_desconhecido_continua_rejeitado():
+    with pytest.raises(StructuredQueryError):
+        build_structured_query(request("count", missing_field="ticket"))
+
+
+def test_ranking_do_menor_para_o_maior(structured_db):
+    maiores = execute_structured_query(structured_db, request("ranking", group_by="praca", limit=1))
+    menores = execute_structured_query(structured_db, request("ranking", group_by="praca", limit=1, ranking_order="asc"))
+    assert maiores["rows"] == [{"praca": "Natal", "total": 3}]
+    assert menores["rows"] == [{"praca": "Fortaleza", "total": 1}]
+
+
+def test_ranking_por_mes_do_menor_para_o_maior(structured_db):
+    result = execute_structured_query(
+        structured_db, request("ranking", group_by="month", limit=1, ranking_order="asc")
+    )
+    assert result["rows"] == [{"month": "Julho de 2026", "total": 1}]
+
+
+def test_list_offset_pula_as_primeiras_linhas(structured_db):
+    base = dict(sort_by="ticket", sort_order="asc", list_limit=1)
+    primeiro = execute_structured_query(structured_db, request("list", **base))
+    segundo = execute_structured_query(structured_db, request("list", list_offset=1, **base))
+    assert [r["ticket"] for r in primeiro["rows"]] == ["1001"]
+    assert [r["ticket"] for r in segundo["rows"]] == ["1002"]
+
+
+def test_list_offset_so_vale_em_listagem():
+    with pytest.raises(StructuredQueryError):
+        build_structured_query(request("count", list_offset=1))

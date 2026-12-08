@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import unicodedata
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -21,6 +22,8 @@ from app.schemas.structured_query import (
 )
 
 MAX_LIST_ROWS = 200
+# Marca de SLA que o Tape grava em services.sla_late; vazio quando não está atrasado.
+SLA_LATE_VALUE = "Atrasado"
 DEFAULT_DRIVER_DIMENSIONS = ("category", "store_name")
 DEFAULT_DRIVER_LIMIT = 3
 CANONICAL_STATUSES = {
@@ -74,6 +77,8 @@ LIST_FIELDS = (
     Service.supplier,
     Service.requester,
 )
+# Campos de data que também podem estar ausentes ("chamados sem visita").
+MISSING_DATE_FIELDS = {"visit_date", "completion_date"}
 EVENT_DATE_FIELDS = {
     "opened": "created_on",
     "completed": "completion_date",
@@ -106,8 +111,29 @@ class StructuredQueryError(ValueError):
     pass
 
 
+# Acento e caixa não distinguem valores: "Sao Luis" tem de achar "São Luís" e "climatizacao"
+# "Climatização". O valor é normalizado em Python; a coluna, com replace() encadeado, que
+# funciona igual em PostgreSQL e SQLite (unaccent existe só no primeiro).
+_ACENTUADAS = "áàâãäéèêëíìîïóòôõöúùûüçñ"
+_SEM_ACENTO = "aaaaaeeeeiiiiooooouuuucn"
+# Maiúsculas acentuadas também: o lower() do SQLite não as converte.
+_PARES_ACENTO = tuple(zip(_ACENTUADAS + _ACENTUADAS.upper(), _SEM_ACENTO + _SEM_ACENTO.upper()))
+
+
+def _fold_text(value: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", str(value))
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).strip().casefold()
+
+
+def _fold_column(column: Any) -> Any:
+    expression = func.trim(column)
+    for accented, plain in _PARES_ACENTO:
+        expression = func.replace(expression, accented, plain)
+    return func.lower(expression)
+
+
 def _exact_text(column: Any, value: str) -> Any:
-    return func.lower(func.trim(column)) == func.lower(func.trim(value))
+    return _fold_column(column) == _fold_text(value)
 
 
 def _like_term(value: str) -> str:
@@ -115,14 +141,17 @@ def _like_term(value: str) -> str:
 
 
 def _substring_text(column: Any, value: str) -> Any:
-    return column.ilike(f"%{_like_term(value)}%", escape="\\")
+    return _fold_column(column).like(f"%{_like_term(_fold_text(value))}%", escape="\\")
 
 
 # O cadastro de fornecedor guarda "CNPJ - Razão Social" (ex.: "54.311.132/0001-63 -
 # ALESSANDRO DA SILVA SANTANA"), então a IA costuma extrair só o nome da mensagem do
 # usuário. Correspondência exata nunca bateria; os demais campos de texto continuam
 # exatos porque o usuário normalmente escolhe entre valores já cadastrados.
-SUBSTRING_TEXT_FIELDS = {"supplier"}
+# Categoria e subcategoria também casam por trecho: o cadastro diz "Climatização e Qualidade
+# do Ar" e "Vazamentos / Infiltrações (...)", e o usuário diz "climatização" e "vazamento".
+# Nome de pessoa também: o cadastro guarda "JAKELLINE MATIAS DE SOUSA" e o usuário diz "Jakelline Matias".
+SUBSTRING_TEXT_FIELDS = {"supplier", "category", "subcategory", "requester", "analyst_responsible"}
 
 
 def _text_match(field_name: str, column: Any, value: str) -> Any:
@@ -203,7 +232,11 @@ def _validate_state(query_shape: str, state: StructuredQueryState) -> None:
     if state.status is not None and state.status not in CANONICAL_STATUSES:
         raise StructuredQueryError(f"status inválido: {state.status}.")
 
-    if state.missing_field is not None and state.missing_field not in TEXT_FIELDS:
+    if (
+        state.missing_field is not None
+        and state.missing_field not in TEXT_FIELDS
+        and state.missing_field not in MISSING_DATE_FIELDS
+    ):
         raise StructuredQueryError(
             f"missing_field inválido: {state.missing_field}."
         )
@@ -221,10 +254,10 @@ def _validate_state(query_shape: str, state: StructuredQueryState) -> None:
     if query_shape == "ranking" and state.limit is None:
         raise StructuredQueryError("ranking exige limit.")
 
-    list_options = (state.list_limit, state.sort_by, state.sort_order)
+    list_options = (state.list_limit, state.sort_by, state.sort_order, state.list_offset)
     if query_shape != "list" and any(value is not None for value in list_options):
         raise StructuredQueryError(
-            "list_limit/sort_by/sort_order só podem ser usados quando query_shape=list."
+            "list_limit/list_offset/sort_by/sort_order só podem ser usados quando query_shape=list."
         )
 
     if query_shape == "list":
@@ -444,9 +477,20 @@ def _build_predicates(state: StructuredQueryState) -> list[Any]:
         # COALESCE: um campo vazio (NULL) não casa o grupo, então o chamado fica.
         predicates.append(not_(func.coalesce(and_(*group_predicates), false())))
 
-    if state.missing_field is not None:
+    if state.missing_field in MISSING_DATE_FIELDS:
+        # "Sem visita agendada" / "ainda não concluído": a data não existe.
+        predicates.append(DATE_FIELDS[state.missing_field].is_(None))
+    elif state.missing_field is not None:
         column = TEXT_FIELDS[state.missing_field]
         predicates.append(or_(column.is_(None), func.trim(column) == ""))
+
+    if state.ticket is not None:
+        predicates.append(func.trim(Service.ticket) == state.ticket.strip())
+
+    if state.sla_late is not None:
+        atrasado = Service.sla_late == SLA_LATE_VALUE
+        # COALESCE: sem marca de atraso (NULL) o chamado não está atrasado.
+        predicates.append(atrasado if state.sla_late else not_(func.coalesce(atrasado, false())))
 
     return predicates
 
@@ -494,6 +538,8 @@ def _state_for_comparison_item(
     data["list_limit"] = None
     data["sort_by"] = None
     data["sort_order"] = None
+    data["list_offset"] = None
+    data["ranking_order"] = None
 
     if dimension == "period":
         data["year"] = item.year
@@ -1124,13 +1170,24 @@ def build_structured_query(
         statement = statement.group_by(period)
         # Série temporal em ordem cronológica; ranking (mês com mais chamados) pelo total.
         if request.query_shape == "ranking":
-            statement = statement.order_by(desc("total"), asc(period))
+            statement = statement.order_by(
+                asc("total") if state.ranking_order == "asc" else desc("total"), asc(period)
+            )
         else:
             statement = statement.order_by(asc(period))
     else:
         group_column = GROUP_FIELDS[state.group_by]
+        if request.query_shape == "ranking" and state.group_by in TEXT_FIELDS:
+            # "Top 3 fornecedores" não pode abrir com os chamados sem fornecedor: quem não tem
+            # valor não é candidato a ranking (o group continua mostrando "Não informado").
+            predicates.append(group_column.is_not(None))
+            predicates.append(func.trim(group_column) != "")
+            where_clause = and_(*predicates)
         statement = select(group_column.label(state.group_by), func.count().label("total"))
-        statement = statement.group_by(group_column).order_by(desc("total"), asc(group_column))
+        ranking_asc = request.query_shape == "ranking" and state.ranking_order == "asc"
+        statement = statement.group_by(group_column).order_by(
+            asc("total") if ranking_asc else desc("total"), asc(group_column)
+        )
 
     statement = _with_center(statement)
 
@@ -1142,6 +1199,8 @@ def build_structured_query(
             statement = statement.limit(state.list_limit)
         else:
             statement = statement.limit(MAX_LIST_ROWS + 1)
+        if state.list_offset:
+            statement = statement.offset(state.list_offset)
     elif request.query_shape == "ranking":
         statement = statement.limit(state.limit)
     elif request.query_shape == "group" and state.limit is not None:

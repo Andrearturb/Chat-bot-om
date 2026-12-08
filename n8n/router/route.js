@@ -18,6 +18,15 @@ const ENTIDADES = {
   ativo: /\b(ativos?|equipamentos?|inventario|climatizacao|climatizadores?|ar(?:es)?[ -]?condicionad[oa]s?|maquinas? de ar|splits?|extintores?|incendio|purificadores?|gelagua|bebedouros?|filtros? de agua|btus?)\b/,
 };
 
+// Sinais fracos de chamado: palavras que só existem nesse assunto, mas não o nomeiam. Só valem
+// quando nenhuma entidade (custo, chamado, ativo) apareceu — "quantos tão abertos agora?" e
+// "quantas visitas foram feitas em novembro?" não dizem "chamado" e caíam em "não identifiquei".
+const CHAMADO_FRACO = new RegExp(
+  '\\b(?:em aberto|abert[oa]s|visitas?|visitad[oa]s?|concluid[oa]s?|' +
+  'pendentes? de aprovacao|nao aprovad[oa]s?|' +
+  'fornecedor(?:es)?|analistas?|requisitantes?|solicitantes?)\\b',
+);
+
 const QUALIFICADORES = {
   preventivo: /\b(preventivas?|preventivos?)\b/,
   corretivo: /\b(corretivas?|corretivos?)\b/,
@@ -95,6 +104,7 @@ function detectar(texto) {
   const entidade = ENTIDADES.custo.test(v) ? 'custo'
     : ENTIDADES.chamado.test(v) ? 'chamado'
     : ENTIDADES.ativo.test(v) ? 'ativo'
+    : CHAMADO_FRACO.test(v) ? 'chamado'
     : null;
   const qualificador = QUALIFICADORES.preventivo.test(v) ? 'preventivo'
     : QUALIFICADORES.corretivo.test(v) ? 'corretivo'
@@ -176,6 +186,23 @@ function foraDeEscopo(texto) {
   return null;
 }
 
+// "Ar condicionado" e "climatização" são ao mesmo tempo equipamento (ativos) e categoria de
+// chamado. Sozinhos, ficam com os ativos; mas dentro de uma conversa de chamados, um
+// refinamento ("agora só os de ar condicionado", "e os de climatização?") é filtro do que
+// já está na tela, e mandar para os ativos perdia a conversa (ou negava acesso). Só vale para
+// essas palavras ambíguas: "agora quantos extintores tem?" continua sendo outro assunto.
+const AMBIGUA_COM_CATEGORIA = new RegExp(
+  '\\b(?:climatizacao|ar(?:es)?[ -]?condicionad[oa]s?|climatizadores?)\\b',
+);
+
+function refinaChamadoAnterior(texto, anterior) {
+  if (anterior !== 'chamados_corretiva' && anterior !== 'chamados_preventiva') return false;
+  const v = normalizar(texto).replace(/\s+/g, ' ').trim();
+  const semAmbigua = v.replace(new RegExp(AMBIGUA_COM_CATEGORIA.source, 'g'), ' ');
+  if (!AMBIGUA_COM_CATEGORIA.test(v) || ENTIDADES.ativo.test(semAmbigua)) return false;
+  return CONTINUIDADE.test(v) || pareceAcompanhamento(v);
+}
+
 function route({ chatInput, lastDomain, allowedDomains } = {}) {
   // Antes de qualquer domínio ou permissão: a resposta é fixa e não revela dado algum.
   const motivo = foraDeEscopo(chatInput);
@@ -199,7 +226,7 @@ function route({ chatInput, lastDomain, allowedDomains } = {}) {
   } else if (entidade === 'chamado' || qualificador) {
     dominio = dominioDeChamado(qualificador);
   } else if (entidade === 'ativo') {
-    dominio = 'ativos';
+    dominio = refinaChamadoAnterior(chatInput, anterior) ? anterior : 'ativos';
   } else if (anterior) {
     dominio = anterior;
   }
